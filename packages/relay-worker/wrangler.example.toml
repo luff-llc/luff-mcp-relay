@@ -10,6 +10,9 @@ RELAY_ORIGIN = "https://your-ligature.YOUR-SUBDOMAIN.workers.dev"
 # DOOR_JWKS_URL = "https://id.example.com/oauth/jwks"
 # DOOR_UPSTREAM_MCP = "https://mcp.example.com/mcp"
 # DOOR_SCOPES = "projects:read"   # optional, space-separated
+# The home route (off unless set): passes plain HTTP through to a Colophon home.
+# HOME_UPSTREAM = "https://home.example/v1/libraries"
+# HOME_PER_MINUTE = "3000"   # optional, per address; 1 to 100000
 
 [[durable_objects.bindings]]
 name = "TUNNELS"

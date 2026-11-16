@@ -3,9 +3,10 @@
 Ligature is an OAuth MCP server for software that runs on a user's device. Extracted
 from Marginalia and developed in public by [LUFF](https://luff.works).
 
-Ligature has two addresses. The library relay (`/mcp`) passes requests to a device,
+Ligature has three addresses. The library relay (`/mcp`) passes requests to a device,
 which answers them. The door (`/door/mcp`) passes requests through to an MCP source,
-with sign-in by an outside identity service; it is staging only today.
+with sign-in by an outside identity service; it is staging only today. The home route (`/home/<slot>`) passes plain HTTP requests
+through to a Colophon home, which checks each request itself; it is off unless configured.
 
 Connect a chat app through OAuth, or run a Node bridge that seals requests directly
 to a device. The device connects outward over WebSocket and remains responsible for

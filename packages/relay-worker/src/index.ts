@@ -598,6 +598,90 @@ export async function handleDoor(request: Request, env: Env, origin: string, con
   return withCORS(new Response(reply.body, { status: reply.status, headers: back }));
 }
 
+// MARK: The home route
+
+// A pass-through HTTP address for a separate service, a Colophon home, which verifies every
+// request itself. Ligature decides nothing here, holds no secret, stores nothing and logs nothing.
+// The body and the upstream's answer are streamed untouched, and the path and query go on as received.
+const HOME_DEFAULT_PER_MINUTE = 3000;
+const HOME_METHODS = ['GET', 'HEAD', 'PUT', 'POST', 'DELETE'];
+const HOME_FORWARDED = ['authorization', 'content-type', 'if-match', 'if-none-match', 'accept'];
+const HOME_RETURNED = ['content-type', 'www-authenticate', 'retry-after', 'etag', 'cache-control', 'content-length'];
+
+export interface HomeConfig { upstream: string; perMinute: number }
+export interface HomeSeams { fetchImpl?: typeof fetch }
+
+/// The home route is on only when HOME_UPSTREAM is a plain https address elsewhere and HOME_PER_MINUTE, if set,
+/// is a whole number from 1 to 100000; anything else leaves it off.
+export function homeConfig(env: Env, relay: string): HomeConfig | null {
+  const vars = env as unknown as Record<string, unknown>;
+  const value = vars.HOME_UPSTREAM, limit = vars.HOME_PER_MINUTE;
+  if (limit !== undefined && (typeof limit !== 'string' || !/^[0-9]{1,6}$/.test(limit) || Number(limit) < 1 || Number(limit) > 100_000)) return null;
+  if (typeof value !== 'string' || value.includes('?') || value.includes('#')) return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || url.origin === new URL(relay).origin) return null;
+    return { upstream: url.href.replace(/\/+$/, ''), perMinute: limit === undefined ? HOME_DEFAULT_PER_MINUTE : Number(limit) };
+  } catch { return null; }
+}
+
+/// Ligature's own answer on this route; an upstream answer never carries x-ligature.
+function homeAnswer(status: number, body: unknown, extra: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-ligature': '1', ...extra },
+  });
+}
+
+/// Passes one request to the home. Uses only the request's method, raw url, headers and body.
+export async function handleHome(request: Request, env: Env, config: HomeConfig, seams: HomeSeams = {}): Promise<Response> {
+  const fetchImpl = seams.fetchImpl ?? fetch;
+  const leave = () => { void request.body?.cancel().catch(() => {}); };
+  const refuse = (status: number, body: unknown, extra?: Record<string, string>) => { leave(); return homeAnswer(status, body, extra); };
+  if (!HOME_METHODS.includes(request.method)) return refuse(405, { error: 'method_not_allowed' }, { allow: HOME_METHODS.join(', ') });
+  // Work from the url text as received: everything after the origin, never a re-serialised URL.
+  const rest = request.url.slice(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i.exec(request.url)?.[0].length ?? 0);
+  const query = rest.indexOf('?') < 0 ? '' : rest.slice(rest.indexOf('?'));
+  const path = query ? rest.slice(0, rest.length - query.length) : rest;
+  const slot = /^\/home\/([^/?#]*)/.exec(path)?.[1];
+  if (slot === undefined || !/^[a-z0-9]{8,64}$/.test(slot)) return refuse(404, { error: { code: 'not_found', message: 'Unknown route.' } });
+  const after = path.slice('/home/'.length + slot.length);
+  const segments = after.split('/').slice(1);
+  if (segments[segments.length - 1] === '') segments.pop();
+  // Only text that fetch sends on byte for byte is accepted: fetch re-parses the address and would
+  // percent-encode anything else (a quote, space, `<`, `{`, a non-ASCII character...), so the home would
+  // receive a different string than the caller signed. Workers keep a raw `%2e%2e` segment and a raw
+  // backslash in request.url, so those two rules are live in production, not belt-and-braces.
+  const plain = "A-Za-z0-9\\-._~!$&()*+,;=:@/";
+  if (rest.includes('#') || after.includes('\\') || /%5c|%2f|%00/i.test(after)
+    || !new RegExp(`^(?:[${plain}]|%[0-9A-Fa-f]{2})*$`).test(after)
+    || !new RegExp(`^(?:[${plain}?]|%[0-9A-Fa-f]{2})*$`).test(query.slice(1))
+    || segments.some(part => part === '' || /^(?:\.|%2e){1,2}$/i.test(part))) return refuse(400, { error: 'bad_path' });
+  // A limiter that fails never drops a request.
+  let admitted = true;
+  try {
+    const limiter = env.GATEWAY.get(env.GATEWAY.idFromName('home'));
+    admitted = await limiter.admitDoor(`address:${doorAddress(request.headers.get('cf-connecting-ip') ?? 'unknown')}`, config.perMinute);
+  } catch { admitted = true; }
+  if (!admitted) return refuse(429, { error: 'rate_limited' }, { 'retry-after': '60' });
+  const headers = new Headers();
+  for (const name of HOME_FORWARDED) { const value = request.headers.get(name); if (value !== null) headers.set(name, value); }
+  const init: RequestInit & { duplex?: 'half' } = { method: request.method, headers, redirect: 'manual' };
+  if (request.method !== 'GET' && request.method !== 'HEAD' && request.body) { init.body = request.body; init.duplex = 'half'; }
+  let reply: Response;
+  try { reply = await fetchImpl(`${config.upstream}/${slot}${after}${query}`, init); } catch { return homeAnswer(502, { error: 'home_unreachable' }); }
+  // A status outside 200-599 cannot be passed back (Response would throw), so it counts as no answer.
+  if (reply.status < 200 || reply.status > 599) { void reply.body?.cancel().catch(() => {}); return homeAnswer(502, { error: 'home_unreachable' }); }
+  try {
+    const back = new Headers();
+    for (const name of HOME_RETURNED) { const value = reply.headers.get(name); if (value !== null) back.set(name, value); }
+    if (request.method === 'HEAD') void reply.body?.cancel().catch(() => {});
+    return new Response(request.method === 'HEAD' ? null : reply.body, { status: reply.status, headers: back });
+  } catch {
+    void reply.body?.cancel().catch(() => {});
+    return homeAnswer(502, { error: 'home_unreachable' });
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const origin = relayOrigin(env);
@@ -623,6 +707,10 @@ export default {
       const door = doorConfig(env, origin);
       if (door && url.pathname === DOOR_METADATA_PATH) return withCORS(json(200, doorMetadata(origin, door)));
       if (door) return handleDoor(request, env, origin, door);
+    }
+    if (url.pathname.startsWith('/home/') && url.pathname.length > 6) {
+      const home = homeConfig(env, origin);
+      if (home) return handleHome(request, env, home);
     }
     if (['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp'].includes(url.pathname)) {
       return withCORS(json(200, protectedResourceMetadata(origin)));

@@ -76,6 +76,49 @@ of `wrangler.toml`; the sample lists them commented out. Metadata is at
 `/.well-known/oauth-protected-resource/door/mcp`. `GET` and `DELETE` on `/door/mcp`
 answer 405. Addresses are counted per IPv6 /64.
 
+## The home route
+
+The home route passes plain HTTP requests from `<origin>/home/<slot>/<rest>?<query>`
+to `<HOME_UPSTREAM>/<slot>/<rest>?<query>`, a Colophon home that verifies every
+request itself. It is not MCP. It is off unless the public var `HOME_UPSTREAM` is an
+`https:` address with no credentials, query or fragment, on an origin other than
+this Worker's own; a path is allowed, so `https://home.example/v1/libraries` sends
+`/home/<slot>/x` to `https://home.example/v1/libraries/<slot>/x`. Otherwise `/home/...` answers the usual 404.
+It needs no secret and no storage, and works with or without the door.
+
+- Methods: `GET`, `HEAD`, `PUT`, `POST`, `DELETE`; others answer 405. `OPTIONS` gets
+  the Worker's shared CORS preflight answer (204), like every route. A home's own
+  answers get no CORS headers.
+- The slot is the first path segment: 8 to 64 characters of `a-z` and `0-9`, else 404.
+- Sent on, unchanged: `Authorization`, `Content-Type`, `If-Match`, `If-None-Match`,
+  `Accept`, and the body as a stream. Ligature copies only these five headers;
+  Cloudflare adds its own to a Worker's outgoing request, such as `CF-Worker`.
+- Returned, unchanged: the status and body, with `Content-Type`, `WWW-Authenticate`,
+  `Retry-After`, `ETag`, `Cache-Control` and `Content-Length`. Redirects are not
+  followed and `Location` is not copied. A status outside 200 to 599 answers 502.
+- Path rule: the path and query go on as the Worker received them, not decoded or
+  re-encoded. Cloudflare's edge may normalise a URL before the Worker sees it, and
+  the runtime resolves a literal `..`, so callers must send and sign canonical paths.
+  After the slot, the path may hold only `A-Z a-z 0-9 - . _ ~ ! $ & ( ) * + , ; = : @ /`
+  and `%XX` escapes, and the query only those characters plus `?`; every `%` needs
+  two hex digits. A request is refused with 400, and nothing is sent, for anything
+  else, and also for a `.` or `..` segment (also as `%2e`), an empty segment (`//`),
+  a backslash or `%5c`, `%2f`, `%00`, or a `#`.
+- Limit: 3000 requests a minute per address (IPv6 by /64), counted in memory; the
+  optional var `HOME_PER_MINUTE` (digits, 1 to 100000) changes it, and any other value
+  turns the route off. Beyond the limit the answer is 429 with `Retry-After: 60`. If
+  the counter fails, the request goes on. This is a courtesy limit held in one
+  in-memory object, and a caller with many IPv6 networks can exceed it; real abuse
+  control belongs in a Cloudflare rate-limiting rule.
+- If the home cannot be reached the answer is 502 `{"error":"home_unreachable"}`.
+  Ligature's own answers carry `x-ligature: 1`; a home's never do.
+- There is no timeout of Ligature's own, so Cloudflare's limits apply: about 100
+  seconds to the first response byte, and request bodies of 100 MB on Cloudflare's
+  Free and Pro plans, more on higher plans.
+
+The operator can read what passes through. Keep the var out of production config
+unless that is intended; the sample lists it commented out.
+
 ## A staging Worker from this repository
 
 Keep staging as its own Worker with its own name, origin and Durable Objects.

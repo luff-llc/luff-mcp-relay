@@ -92,3 +92,15 @@ and per-library limits are application guards; exposed services also need
 infrastructure abuse controls. The global OAuth registry holds 500 clients and
 recycles unused registrations. Production operators must monitor limits/storage
 growth and define retention, deletion, backup and incident procedures.
+
+## The home route
+
+The home route (`/home/<slot>/...`) passes plain HTTP requests to one configured
+Colophon home, which verifies every request itself. Ligature decides nothing, holds
+no secret, stores nothing and logs nothing; only in-memory rate counters exist. The
+operator can read what passes through. It is off unless `HOME_UPSTREAM` is set, and
+is independent of the door. Bodies and answers are streamed untouched, and the path
+and query are sent on exactly as the Worker received them. Only plain URL characters
+are accepted, so callers must send and sign canonical paths. Ligature copies only five
+request headers; Cloudflare adds its own to the outgoing request, such as `CF-Worker`.
+The rate limit is a courtesy; real abuse control belongs in a Cloudflare rate-limiting rule.
