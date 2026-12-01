@@ -21,6 +21,15 @@ const packages = [
     required: ['package.json', 'LICENSE', 'README.md', 'bin/marginalia-connect.mjs', 'index.mjs', 'index.d.mts', 'src/sealed.mjs', 'src/sealed.d.mts'],
   },
   {
+    name: 'ligature-device',
+    directory: path.join(root, 'packages/ligature-device'),
+    allowed: new Set([
+      'package.json', 'LICENSE', 'README.md', 'bin/ligature-device.mjs', 'index.mjs',
+      'src/connection.mjs', 'src/gateway.mjs', 'src/state.mjs', 'src/upstream.mjs',
+    ]),
+    required: ['package.json', 'LICENSE', 'README.md', 'bin/ligature-device.mjs', 'index.mjs', 'src/gateway.mjs'],
+  },
+  {
     name: '@luff-llc/ligature',
     directory: path.join(root, 'packages/relay-worker'),
     allowed: new Set([
