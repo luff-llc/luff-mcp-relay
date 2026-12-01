@@ -61,6 +61,13 @@ LIGATURE_TAWNY_PARITY=1 node --test --test-name-pattern='Tawny read parity' \
   packages/ligature-device/test/relay.test.mjs
 ```
 
+To check Concordance's form in the same session, set `CONCORDANCE_TAWNY_CHECK`
+to the absolute path of its executable `tests/control_saved_home.py` and
+`CONCORDANCE_BIN` to the matching Concordance executable. Run with the v1 MCP
+Python SDK available on the host's `python3` path. The fixture invokes the form
+check after enrollment and before the remote adapter opens the read-only member.
+A nonzero exit fails the journey.
+
 The reader follows every article page across Unread, Read, and Archive, reads the
 selected extraction in chunks, and retrieves the highlight's exact quote and note.
 The test compares its CLI and MCP results. It also checks that a member granted

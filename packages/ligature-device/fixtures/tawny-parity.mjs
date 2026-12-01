@@ -47,6 +47,12 @@ async function librarySnapshot(query) {
   } while (cursor);
   assert.deepEqual(rows.map(row => row.id).sort(), itemIds);
 
+  const shelves = Object.fromEntries(rows.map(row => [row.id, [row.consumption, row.retention]]));
+  assert.deepEqual(shelves, {
+    'tawny-unread': ['notStarted', 'saved'], 'tawny-read': ['completed', 'saved'],
+    'tawny-archived': ['notStarted', 'released']
+  });
+
   const annotations = await query('annotations', { item: 'tawny-unread', limit: 10 });
   const threads = annotations.result.value.value.rows;
   assert.deepEqual(threads.map(row => row.thread), ['tawny-highlight']);
@@ -124,7 +130,9 @@ export async function tawnyParity({ launch, bridge, scratch, origin, deviceBin }
     { ...memberEnv, COLOPHON_PROVISION_TOKEN: provisionToken });
   const invite = await own('--home', accountOrigin, 'create', '--slot', 'rehearsal-tawny');
   assert.ok(invite.home.startsWith(accountOrigin + '/'));
-  await own('seed-tawny');
+  const seeded = await own('seed-tawny');
+  assert.match(seeded.source, /^[a-f0-9]{64}$/);
+  console.log('Synthetic Tawny source', seeded.source);
 
   async function joinMember(member, access, kinds = []) {
     const args = ['--as', member, 'join', JSON.stringify(invite), '--label', member,
@@ -161,6 +169,7 @@ export async function tawnyParity({ launch, bridge, scratch, origin, deviceBin }
   const query = (member, name, input, expectedExit) => command(colophon,
     ['--as', member, 'query', reading(name), '--input', JSON.stringify(input)], memberEnv, expectedExit);
   const local = await librarySnapshot((name, input) => query(reader, name, input));
+  assert.equal(local.annotations.result.value.value.rows[0].source, seeded.source);
   const localTools = (await command(colophon, ['--as', reader, 'tools'], memberEnv)).tools;
   const denied = await command(colophon, ['--as', reader, 'call', reading('setState'),
     '--input', JSON.stringify({ id: 'tawny-unread', state: 'read' })], memberEnv, 2);
@@ -169,6 +178,14 @@ export async function tawnyParity({ launch, bridge, scratch, origin, deviceBin }
   for (const name of ['items', 'annotations', 'articleText']) {
     const refusal = await query(outsider, name, name === 'articleText' ? { id: 'tawny-unread' } : {}, 2);
     assert.equal(refusal.reason, 'notGranted');
+  }
+
+  // A product UI can exercise this same read-only grant before MCP takes the member lock.
+  if (process.env.CONCORDANCE_TAWNY_CHECK) {
+    const check = launch([], { command: prerequisite('CONCORDANCE_TAWNY_CHECK', constants.X_OK),
+      options: { env: { ...memberEnv, COLOPHON_MEMBER: reader, COLOPHON_BIN: colophon } } });
+    assert.equal(await check.exited, 0, check.stderr);
+    process.stdout.write(check.stdout);
   }
 
   const tunnel = await remote(reader);
