@@ -17,6 +17,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { SealedClient, loadConfig, pair, pairingCode, resolvePairingCode } from '../src/client.mjs';
+import { reading } from '../src/reading.mjs';
 import { importHistory } from '../src/import.mjs';
 import { commandRunner, respondOnce } from '../src/respond.mjs';
 
@@ -29,6 +30,11 @@ Usage:
   marginalia-connect proxy [--config FILE] [--port 18900] [--pass-auth]
   marginalia-connect respond --run "claude -p" [--config FILE] [--model NAME] [--once] [--interval 30]
   marginalia-connect call [--config FILE] METHOD PATH [JSON]
+  marginalia-connect reading status|list|read --config FILE [--id BOOK] [--search TEXT] [--limit N] [--cursor CURSOR]
+  marginalia-connect reading stage-add STAGE --config FILE --id BOOK --title TITLE --creator CREATOR
+  marginalia-connect reading stage-edit STAGE --config FILE --id BOOK --expect METADATA_HEAD [--title TITLE] [--creator CREATOR]
+  marginalia-connect reading stage-plan STAGE --config FILE --id BOOK --expect PLAN_HEAD --status STATUS
+  marginalia-connect reading apply STAGE --config FILE
   marginalia-connect import-books FILE [--config FILE] [--apply] [--report OUT.json]
 
 Pairing codes appear in Marginalia → Agents. A full library address also works.
@@ -155,6 +161,13 @@ async function main() {
       process.stdout.write(JSON.stringify({ dryRun: result.dryRun, pages: result.pages, totals: result.totals,
         problems: result.problems.length }, null, 2) + '\n');
       if (result.dryRun) say('Dry run: nothing was saved. Review the totals and problems, then run again with --apply.');
+      return;
+    }
+    case 'reading': {
+      if (typeof flags.config !== 'string' || !flags.config) throw new Error('Select a paired Home participant with --config FILE.');
+      const result = await reading(new SealedClient(loadConfig(flags.config)), positional, flags);
+      process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+      if (!['available', 'read', 'written', 'proposed', 'staged'].includes(result.state)) process.exitCode = 1;
       return;
     }
     case 'respond': {

@@ -77,3 +77,66 @@ const client = new SealedClient(loadConfig('./local-agent.json'));
 const result = await client.tool('get_item', { id: 'example-item' });
 console.log(result);
 ```
+
+## A shared reading shelf on the Mac mini
+
+Use the Ligature Home participant branch based on Ligature #5. The Mac mini runs
+`ligature-device run-home` with one admitted Colophon member per participant.
+Build its Colophon CLI from `books-holding` (#147, `53bb25cd`), stacked on the
+MCP surface in #145 (`agent-access-mcp`) and the member dispatcher in #134
+(`agent-access-design`). The bounded compact shelf and ownership filter here
+use #147. The participant needs only this client, its own paired config and
+network access to the relay. Home setup and explicit participant approval are
+in the [device guide](../ligature-device/README.md).
+
+Give the reader `reading.books:read`. An editor may request `reading.books:write`
+narrowed to `addBook`, `editBook` and `setPlan`, or `propose` for changes that
+need human review. Each participant uses their own config. On the editor's
+machine, these commands prepare a book entry locally, then submit it:
+
+```sh
+marginalia-connect reading status --config ./editor.json
+marginalia-connect reading stage-add add-book.json --config ./editor.json \
+  --id "$BOOK_ID" --title "$TITLE" --creator "$CREATOR"
+marginalia-connect reading apply add-book.json --config ./editor.json
+```
+
+Choose a stable book ID when adding the entry. Staging creates a private file
+with the inputs, member identity, offered effect and a fresh Colophon request
+ID. Applying uses that exact intent. The server consults the member grant again.
+A `written` receipt means the signed operation was published. A `proposed`
+receipt awaits an authorized decision. A `stored-locally` receipt means the
+Colophon member signed the operation or proposal but could not publish it.
+
+On another participant's machine, use its reader profile to view the shelf and
+the entry. A list returns `result.value.rows` and `result.value.next`; pass
+that cursor with the same filters for another page. A changed shelf may return
+`staleCursor`, which calls for a fresh first page.
+
+```sh
+marginalia-connect reading list --config ./reader.json --limit 20
+marginalia-connect reading read --config ./reader.json --id "$BOOK_ID"
+```
+
+For an edit, read the book as the editor and take its `result.value.heads.metadata`.
+For a change of reading status use `result.value.heads.plan`. Each update stages
+the observed head as Colophon's `expect` so concurrent changes keep their
+domain conflict semantics.
+
+```sh
+marginalia-connect reading read --config ./editor.json --id "$BOOK_ID"
+marginalia-connect reading stage-plan start-reading.json --config ./editor.json \
+  --id "$BOOK_ID" --expect "$PLAN_HEAD" --status reading
+marginalia-connect reading apply start-reading.json --config ./editor.json
+marginalia-connect reading stage-edit rename-book.json --config ./editor.json \
+  --id "$BOOK_ID" --expect "$METADATA_HEAD" --title "$CORRECTED_TITLE"
+marginalia-connect reading apply rename-book.json --config ./editor.json
+```
+
+A refusal includes the reason returned by the member or gateway. If the Mac
+mini is offline or a reply is lost, the client reports that state and leaves
+the intent with the editor. An uncertain outcome can be retried on the same
+member using the original file and request ID while its Colophon receipt is
+retained. After the receipt retention window, inspect the book before deciding
+whether to make a new change. Reads from the other member show what has reached
+its replica, including whether a proposed change has become visible.
