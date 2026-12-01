@@ -37,3 +37,40 @@ load, durable migration and restore tests remain outstanding. Device revocation
 while offline and queued-write deduplication limits are documented in
 [architecture](architecture.md). No provider enrollment, persistent credential,
 production traffic, hosting deployment, billing or website change was performed.
+
+## Read-later parity through a local Colophon Home
+
+The opt-in Tawny journey checks the same member over the shared Colophon CLI
+and over the Ligature MCP bridge. It creates a disposable Home, device, and
+three members. The device publishes signed and encrypted synthetic articles,
+one retained reader extraction, and a source-bound highlight with a personal
+note. All servers listen on loopback.
+
+The journey requires Bun, the Ligature dependencies (`npm ci`), the Colophon
+checkout containing `rehearsal_owner seed-tawny`, its Home WASM module, and
+the `colophon` and `rehearsal_owner` executables built with the
+`colophon-cli/test-hooks` feature. Set the four paths to local artifacts, then
+run this command from the Ligature checkout.
+
+```sh
+export COLOPHON_CHECKOUT=/path/to/colophon
+export COLOPHON_BIN=/path/to/colophon-binary
+export COLOPHON_REHEARSAL_OWNER=/path/to/rehearsal_owner
+export COLOPHON_HOME_WASM=/path/to/colophon_home_wasm.wasm
+LIGATURE_TAWNY_PARITY=1 node --test --test-name-pattern='Tawny read parity' \
+  packages/ligature-device/test/relay.test.mjs
+```
+
+The reader follows every article page across Unread, Read, and Archive, reads the
+selected extraction in chunks, and retrieves the highlight's exact quote and note.
+The test compares its CLI and MCP results. It also checks that a member granted
+only books cannot retrieve saved reading, a read-only member cannot change the
+shelf, and a separate member granted `setState` can mark an item read. The
+fixture device queries the updated shelf from Home. Each grant uses its own
+adapter and member directory.
+
+The relay uses Wrangler's local Workers runtime. Colophon's test-build transport
+maps the signed fixture Home address to an ephemeral loopback port for this
+process. The journey exercises the sealed bridge, Home synchronization and the
+device-side projections used by Tawny. The existing OAuth relay journey and the
+app's UI tests cover their respective interfaces separately.

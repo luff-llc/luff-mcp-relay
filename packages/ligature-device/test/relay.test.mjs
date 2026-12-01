@@ -201,3 +201,11 @@ test('a chat app can connect through the per-library OAuth address after local a
   assert.equal((await fetch(`${base}/mcp`, { method: 'POST', headers: { authorization: 'Bearer mrg_' + 'a'.repeat(43), 'content-type': 'application/json' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/list' }) })).status, 404, 'unsealed calls are refused by the device');
 });
+
+// Optional because this journey runs the separate Colophon CLI, rehearsal owner and Home.
+if (process.env.LIGATURE_TAWNY_PARITY === '1') {
+  test('Tawny read parity through Colophon Home and the sealed Ligature relay', { timeout: 180_000 }, async () => {
+    const { tawnyParity } = await import('../fixtures/tawny-parity.mjs');
+    await tawnyParity({ launch, bridge, scratch, origin, deviceBin });
+  });
+}
