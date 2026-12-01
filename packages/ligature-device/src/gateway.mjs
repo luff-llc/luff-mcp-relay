@@ -14,6 +14,12 @@ const MAX_SEALED_CHARS = 4_000_000;
 const MAX_REPLY_BYTES = 2_000_000;
 const PAIRING_TTL_MS = 10 * 60_000;
 const MAX_PENDING_PAIRINGS = 5;
+const HOME_STATUS = {
+  name: 'ligature_home_status',
+  description: 'Read the current participant, Colophon member and listed tool effects.',
+  inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  annotations: { readOnlyHint: true, openWorldHint: false },
+};
 const CHAT_PROOF_CONTEXT = 'marginalia-oauth-pairing-v1\n';
 
 const fail = (status, code, message) => ({ status, body: JSON.stringify({ error: { code, message } }) });
@@ -74,8 +80,8 @@ export class ReplayGuard {
 }
 
 export class DeviceGateway {
-  constructor({ state, upstream, replay, onPairing = () => {}, log = () => {}, now = () => Date.now(), maxReplyBytes = MAX_REPLY_BYTES }) {
-    Object.assign(this, { state, upstream, onPairing, log, now, maxReplyBytes });
+  constructor({ state, upstream, home, replay, onPairing = () => {}, log = () => {}, now = () => Date.now(), maxReplyBytes = MAX_REPLY_BYTES }) {
+    Object.assign(this, { state, upstream, home, onPairing, log, now, maxReplyBytes });
     this.replay = replay ?? new ReplayGuard({ path: join(state.directory, 'replay.log') });
     this.pairings = new Map();
     this.approvals = join(state.directory, 'approvals');
@@ -128,17 +134,34 @@ export class DeviceGateway {
     if (method === 'POST' && path === '/api/v1/pairings') return this.#openPairing(headers, body);
     const poll = method === 'GET' && /^\/api\/v1\/pairings\/([A-Za-z0-9_-]{8,64})$/.exec(path);
     if (poll) return this.#pollPairing(poll[1], header(headers, 'x-pairing-secret'));
-    if (method === 'POST' && path === '/mcp') {
-      const agent = this.state.authenticate(header(headers, 'authorization'));
-      if (!agent) return fail(401, 'unauthorized', 'A key issued by this device is required.');
-      return this.#mcp(body);
+    const status = this.home && method === 'GET' && path === '/api/v1/home/status';
+    if (status || (method === 'POST' && path === '/mcp')) {
+      const authorization = header(headers, 'authorization');
+      const authority = this.home ?? this.state;
+      const agent = authority.authenticate(authorization);
+      if (!agent) return fail(401, 'unauthorized', 'An active key issued for this device is required.');
+      const beforeSend = () => {
+        if (!authority.authenticate(authorization)) throw new UpstreamError('Access was revoked before the call was dispatched.');
+        if (this.home) this.home.upstream(agent);
+      };
+      if (status) {
+        try {
+          const body = JSON.stringify(await this.home.status(agent, beforeSend));
+          if (Buffer.byteLength(body) > this.maxReplyBytes) return fail(413, 'reply_too_large', 'The member tool list is too large.');
+          return { status: 200, body };
+        } catch {
+          if (!authority.authenticate(authorization)) return fail(401, 'unauthorized', 'The participant key was revoked.');
+          return fail(503, 'member_unavailable', 'The bound member could not report its current tools.');
+        }
+      }
+      return this.#mcp(body, agent, beforeSend);
     }
     return fail(404, 'not_found', 'Unknown route.');
   }
 
   // MARK: MCP
 
-  async #mcp(body) {
+  async #mcp(body, agent, beforeSend) {
     let message;
     try { message = JSON.parse(body); } catch { return { ...rpcError(null, -32700, 'Parse error'), status: 400 }; }
     if (!message || typeof message !== 'object' || Array.isArray(message) || message.jsonrpc !== '2.0') {
@@ -148,10 +171,28 @@ export class DeviceGateway {
     // session, so they are accepted and not forwarded.
     if (typeof message.method !== 'string' || message.id === undefined || message.id === null) return { status: 202, body: '' };
     try {
+      const upstream = this.home ? this.home.upstream(agent) : this.upstream;
       if (message.method === 'initialize') {
-        return { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: message.id, result: await this.upstream.start() }) };
+        const info = await upstream.start();
+        beforeSend();
+        const result = this.home
+          ? { ...info, _meta: { ...info._meta, 'ligature/participant': agent.participant } }
+          : info;
+        return { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: message.id, result }) };
       }
-      const answer = await this.upstream.request(message.method, message.params);
+      let answer;
+      if (this.home && message.method === 'tools/call' && message.params?.name === HOME_STATUS.name) {
+        const report = await this.home.status(agent, beforeSend);
+        answer = { jsonrpc: '2.0', result: {
+          content: [{ type: 'text', text: JSON.stringify(report) }], structuredContent: report,
+        } };
+      } else {
+        answer = await upstream.request(message.method, message.params, beforeSend);
+        if (this.home && message.method === 'tools/list' && Array.isArray(answer.result?.tools) && !message.params?.cursor) {
+          if (answer.result.tools.some(tool => tool.name === HOME_STATUS.name)) throw new UpstreamError('The upstream uses the reserved Home status tool name.');
+          answer = { ...answer, result: { ...answer.result, tools: [...answer.result.tools, HOME_STATUS] } };
+        }
+      }
       const reply = JSON.stringify({ ...answer, id: message.id });
       // Sealing and framing roughly double a reply, and the relay holds each one in memory.
       if (Buffer.byteLength(reply) > this.maxReplyBytes) return rpcError(message.id, -32000, 'The result is too large to send through the relay. Ask for less at a time.');
@@ -174,8 +215,8 @@ export class DeviceGateway {
 
   #publishPending() {
     const pending = [...this.pairings.values()].filter(pairing => pairing.state === 'pending')
-      .map(({ code, name, client, via, created }) => ({ code, name, client, via, created: new Date(created).toISOString() }));
-    writePrivate(this.pendingPath, JSON.stringify({ version: 1, pending }, null, 2) + '\n');
+      .map(({ id, code, name, client, via, created }) => ({ id, code, name, client, via, created: new Date(created).toISOString() }));
+    writePrivate(this.pendingPath, JSON.stringify({ version: 1, mode: this.home ? 'home' : 'shared', pending }, null, 2) + '\n');
   }
 
   #openPairing(headers, body) {
@@ -212,11 +253,14 @@ export class DeviceGateway {
   }
 
   /// Record the local decision for a pending request code. Returns the request, or null.
-  decide(code, allow) {
+  decide(code, allow, grant) {
     this.#expire();
     const digits = codeDigits(code);
     const pairing = [...this.pairings.values()].find(item => item.state === 'pending' && item.code === digits);
     if (!pairing) return null;
+    if (allow && this.home && !this.home.accepts(grant)) throw new Error('Approve the request for a current Home participant.');
+    if (allow && !this.home && grant) throw new Error('This adapter serves a shared upstream. Use run-home for participant bindings.');
+    pairing.grant = grant;
     pairing.state = allow ? 'approved' : 'denied';
     this.#publishPending();
     return pairing;
@@ -227,11 +271,22 @@ export class DeviceGateway {
     let names = [];
     try { names = readdirSync(this.approvals); } catch { return; }
     for (const name of names) {
+      if (!/^\d{6}$/.test(name)) continue;
       const path = join(this.approvals, name);
       let decision = '';
       try { decision = readFileSync(path, 'utf8').trim(); } catch { /* raced */ }
       rmSync(path, { force: true });
-      if (/^\d{6}$/.test(name) && (decision === 'allow' || decision === 'deny')) this.decide(name, decision === 'allow');
+      // Older plain-text decisions belong only to the generic adapter. New
+      // decisions name the exact pending pairing so reused codes cannot inherit them.
+      try {
+        if (decision === 'allow' || decision === 'deny') {
+          if (!this.home) this.decide(name, decision === 'allow');
+        } else {
+          const record = JSON.parse(decision);
+          const pairing = this.pairings.get(record.pairing);
+          if (pairing?.code === name && typeof record.allow === 'boolean') this.decide(name, record.allow, record.grant);
+        }
+      } catch { this.log('Discarded a stale or incompatible pairing decision.'); }
     }
   }
 
@@ -244,20 +299,29 @@ export class DeviceGateway {
     this.pairings.delete(id);
     if (pairing.state !== 'approved') return { status: 200, body: JSON.stringify({ state: 'denied' }) };
     // The key is created at the moment it is handed over, and handed over once.
-    const { agent, token } = this.state.issueKey(pairing.name, `paired by ${pairing.via} (${pairing.client})`);
+    const via = `paired by ${pairing.via} (${pairing.client})`;
+    if (this.home && !this.home.accepts(pairing.grant)) return { status: 200, body: JSON.stringify({ state: 'denied' }) };
+    const { agent, token } = this.home
+      ? this.home.issue(pairing.grant, pairing.name, via)
+      : this.state.issueKey(pairing.name, via);
     this.log(`Issued a key to “${agent.name}” (${agent.id}).`);
     return { status: 200, body: JSON.stringify({ state: 'approved', token, scopes: ['mcp'], passthrough: true }) };
   }
 }
 
 /// Used by `ligature-device approve|deny`: leave a decision for the running adapter.
-export function leaveDecision(directory, code, allow) {
+export function leaveDecision(directory, code, allow, grant) {
   const digits = codeDigits(code);
-  let pending = [];
-  try { pending = JSON.parse(readFileSync(join(directory, 'pending.json'), 'utf8')).pending ?? []; } catch { /* nothing waiting */ }
-  const request = pending.find(item => item.code === digits);
+  let snapshot;
+  try { snapshot = JSON.parse(readFileSync(join(directory, 'pending.json'), 'utf8')); } catch { return null; }
+  const request = snapshot.pending?.find(item => item.code === digits);
   if (!request) return null;
+  if (allow && snapshot.mode === 'home' && !grant) throw new Error('A Home approval requires --members FILE and --participant ID.');
+  if (allow && snapshot.mode !== 'home' && grant) throw new Error('The running adapter serves a shared upstream.');
   mkdirSync(join(directory, 'approvals'), { recursive: true, mode: 0o700 });
-  writePrivate(join(directory, 'approvals', digits), allow ? 'allow\n' : 'deny\n');
+  // A running older generic adapter understands only the original text form.
+  if (!request.id && grant) throw new Error('This running adapter does not support Home bindings.');
+  const decision = request.id ? JSON.stringify({ pairing: request.id, allow, grant }) : (allow ? 'allow' : 'deny');
+  writePrivate(join(directory, 'approvals', digits), decision + '\n');
   return request;
 }

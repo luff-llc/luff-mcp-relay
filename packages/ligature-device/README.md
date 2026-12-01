@@ -1,8 +1,7 @@
 # ligature-device
 
 `ligature-device` serves a local stdio MCP server as a device behind a Ligature
-relay. It keeps one upstream process, connects outward to the relay over WebSocket
-and answers callers that hold a key it issued. Nothing listens on the machine.
+relay. It connects outward to the relay over WebSocket and answers callers that hold a key it issued. The generic adapter serves one stdio process. The Home adapter serves an enrolled Colophon member per participant. Nothing listens on the machine.
 
 Requires Node.js **22.13 or newer**. Developer preview; not published to npm.
 From a checkout, run `node packages/ligature-device/bin/ligature-device.mjs`.
@@ -60,9 +59,84 @@ relay's root `/mcp` address keeps its own tool list and will not show other tool
 - A pairing that claims to come from the relay's OAuth flow must carry the relay's
   proof for this library.
 
-The adapter authenticates callers; it does not decide what a tool may do. Every
-caller with a key reaches the same upstream process with the same rights, so the
-upstream must enforce its own. There are no per-key scopes.
+In generic `run` mode, callers share the configured upstream and its rights. In
+`run-home` mode, the authenticated credential determines the Colophon member.
+Colophon enforces its current grant, including tool effects and budgets.
+
+## Connect participants to a Colophon Home
+
+Enroll one ordinary Colophon member per participant. Use a pinned account invite
+and approve the requested terms with an account device. A reader can request
+`reading.books:read`; a writer can request `reading.books:write` for the relevant
+record kinds. Use a Colophon CLI with the stdio MCP support from
+[Colophon #145](https://github.com/luff-llc/colophon/pull/145).
+
+From the Home machine, create a manifest using the **full account ID** from
+Colophon and the actual enrolled member names. The command reads public member
+metadata to pin each member key. It creates a new file, leaving an existing
+manifest intact.
+
+```sh
+ligature-device home-init --root ./colophon-members --members ./members.json \
+  editor="${account_id}/book-editor" reader="${account_id}/book-reader"
+ligature-device run-home --state ./home-device --members ./members.json \
+  --relay https://relay.example --pairing-code
+```
+
+Each participant gets its own lazy stdio session, launched as
+`colophon --as FULL_ACCOUNT/NAME mcp` with the configured member root.
+`--colophon PATH` selects a particular Colophon executable. Duplicate member keys
+are refused, as are controller identities and changes to a pinned member key.
+Load edits to the manifest by restarting the adapter. A caller can learn only
+its own member and tools through the Home interface.
+
+Pair the client with `marginalia-connect pair` as above. On the Home machine,
+select the participant **when approving** the pairing. The operator may instead
+issue a credential directly. Each command below operates only on the selected
+participant.
+
+```sh
+ligature-device approve 481-902 --state ./home-device --members ./members.json --participant reader
+ligature-device issue-key --state ./home-device --members ./members.json \
+  --participant editor --name "Editor CLI" --config ./editor.json
+ligature-device agents --state ./home-device --members ./members.json
+```
+
+On the participant's machine, use the client config created during pairing or
+delivered by the operator. MCP clients discover tools with `tools/list`. The
+Home also lists the read-only `ligature_home_status` tool. Each
+Colophon descriptor includes its `colophon/effect` of `read`, `propose` or
+`write`. For a CLI, `home-status` reports the same member's current local tool
+listing and `home-call` returns the complete MCP response. Colophon may list
+cached tools while the Home is unreachable. The actual call performs its own
+sync and authorization. Check the returned outcome and publication state before
+reporting a change as visible on another device.
+
+```sh
+ligature-device home-status --config ./editor.json
+ligature-device home-call books --config ./reader.json
+ligature-device home-call "$write_tool" --config ./editor.json \
+  --input ./arguments.json --request-id saving-demo-book-01
+marginalia-connect mcp --config ./editor.json
+```
+
+A retry of the same intent carries the same Colophon request ID. All call
+arguments and request metadata pass through to the member dispatcher. Each
+pending upstream call checks the transport credential again as it exits the
+local queue. A call already sent to Colophon can finish.
+
+```sh
+ligature-device revoke --state ./home-device --members ./members.json --participant editor
+```
+
+Revocation invalidates every outstanding transport key and already-approved
+pairing for that participant. The reader continues using its existing key.
+Use `--key KEY_ID` to revoke a single credential from the operator's list.
+The operator can issue new credentials after revocation. To withdraw the
+underlying Colophon membership from all access paths, revoke it on the account
+device as well. The member's status API is a sealed authenticated
+`GET /api/v1/home/status`. It reports its member ID and tool effects, and
+returns an error when the member cannot be reached.
 
 ## How requests reach the upstream
 
@@ -79,5 +153,5 @@ fails the age check.
 
 ## Node API
 
-`DeviceState`, `StdioUpstream`, `DeviceGateway`, `ReplayGuard` and
+`DeviceState`, `StdioUpstream`, `DeviceGateway`, `ReplayGuard`, `HomeMembers` and
 `RelayConnection` are exported for embedding the same pieces in another program.

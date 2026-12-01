@@ -116,9 +116,11 @@ export class StdioUpstream {
 
   /// Send one request and return the upstream's JSON-RPC response (with the adapter's id).
   /// Requests run strictly one after another.
-  request(method, params) {
+  request(method, params, beforeSend) {
     const run = async () => {
+      beforeSend?.();
       await this.start();
+      beforeSend?.();
       return this.#exchange(this.child, method, params);
     };
     const result = this.tail.then(run, run);

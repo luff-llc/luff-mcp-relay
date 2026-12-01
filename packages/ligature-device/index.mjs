@@ -3,3 +3,4 @@ export { DeviceState, relayOrigin } from './src/state.mjs';
 export { PROTOCOL_VERSION, StdioUpstream, UpstreamError } from './src/upstream.mjs';
 export { DeviceGateway, ReplayGuard, leaveDecision } from './src/gateway.mjs';
 export { RelayConnection } from './src/connection.mjs';
+export { createHomeManifest, HomeMembers } from './src/home.mjs';

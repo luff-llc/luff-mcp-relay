@@ -3,10 +3,11 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
-import { saveConfig } from 'marginalia-connect';
+import { SealedClient, loadConfig, saveConfig } from 'marginalia-connect';
 import { RelayConnection } from '../src/connection.mjs';
 import { DeviceGateway, leaveDecision } from '../src/gateway.mjs';
 import { DeviceState } from '../src/state.mjs';
+import { createHomeManifest, HomeMembers } from '../src/home.mjs';
 import { StdioUpstream } from '../src/upstream.mjs';
 
 const say = text => process.stderr.write(text + '\n');
@@ -15,6 +16,14 @@ const help = `ligature-device — serve a local stdio MCP server through a Ligat
 Usage:
   ligature-device run --state DIR [--relay URL] [--pairing-code] [--timeout SECONDS] -- COMMAND [ARGS…]
   ligature-device run --state DIR [--relay URL] --upstream "COMMAND ARGS…"
+  ligature-device home-init --members FILE --root DIR PARTICIPANT=FULL_ACCOUNT/NAME [PARTICIPANT=FULL_ACCOUNT/NAME…]
+  ligature-device run-home --state DIR --members FILE [--relay URL] [--colophon PATH] [--pairing-code]
+  ligature-device issue-key --state DIR --members FILE --participant ID --name LABEL --config FILE
+  ligature-device approve CODE --state DIR --members FILE --participant ID
+  ligature-device agents --state DIR --members FILE
+  ligature-device revoke --state DIR --members FILE --participant ID [--key KEY_ID]
+  ligature-device home-status --config FILE
+  ligature-device home-call TOOL --config FILE [--input FILE|-] [--request-id ID]
   ligature-device approve CODE --state DIR        allow a waiting pairing request (deny CODE refuses it)
   ligature-device issue-key --name LABEL --state DIR [--relay URL] [--config FILE]
   ligature-device agents --state DIR              list issued keys (revoke ID|NAME removes one)
@@ -54,18 +63,27 @@ function listAgents(state) {
   return agents.map(agent => `${agent.id}  ${agent.name}  (${agent.via}, ${agent.created})`).join('\n');
 }
 
-async function run(flags, upstreamArgs) {
-  if (!upstreamArgs.length && !flags.upstream) throw new Error('Give the stdio MCP command after --, or with --upstream "…".');
+function openHome(flags, state, options = {}) {
+  if (!flags.members) throw new Error('--members FILE is required for Home routing.');
+  return new HomeMembers({ state, manifest: flags.members, colophon: flags.colophon, ...options });
+}
+
+async function run(flags, upstreamArgs, homeMode) {
+  if (homeMode && (upstreamArgs.length || flags.upstream)) throw new Error('run-home derives its upstream from the selected member.');
+  if (!homeMode && flags.members) throw new Error('Use run-home to serve a member manifest.');
+  if (!homeMode && !upstreamArgs.length && !flags.upstream) throw new Error('Give the stdio MCP command after --, or with --upstream "…".');
   const state = openState(flags);
   const seconds = Number(flags.timeout ?? 60);
   if (!Number.isFinite(seconds) || seconds <= 0) throw new Error('--timeout takes a number of seconds.');
-  const upstream = new StdioUpstream({
+  const options = { timeoutMs: seconds * 1000, stderr: flags['quiet-upstream'] ? 'ignore' : 'inherit', log: say };
+  const home = homeMode ? openHome(flags, state, options) : null;
+  const upstream = home ? null : new StdioUpstream({
     ...(upstreamArgs.length ? { command: upstreamArgs[0], args: upstreamArgs.slice(1) } : { command: flags.upstream, shell: true }),
-    timeoutMs: seconds * 1000, stderr: flags['quiet-upstream'] ? 'ignore' : 'inherit', log: say,
+    ...options,
   });
   const interactive = Boolean(process.stdin.isTTY);
   const gateway = new DeviceGateway({
-    state, upstream, log: say,
+    state, upstream, home, log: say,
     onPairing: pairing => say([
       '',
       `“${pairing.name}” (${pairing.client}) asks to use this device's tools, as a ${pairing.via}.`,
@@ -73,20 +91,23 @@ async function run(flags, upstreamArgs) {
       `  safety code   ${state.safetyCode}`,
       pairing.via.startsWith('chat app') ? '  The relay can read what a chat app sends and receives.' : '',
       'Allow it only if the caller shows the same two codes:',
-      interactive ? `  type  allow ${pairing.display}  or  deny ${pairing.display}`
-        : `  ligature-device approve ${pairing.display} --state ${flags.state}`,
+      interactive ? `  type  allow ${pairing.display}${home ? ' PARTICIPANT' : ''}  or  deny ${pairing.display}`
+        : `  ligature-device approve ${pairing.display} --state ${flags.state}${home ? ` --members ${flags.members} --participant ID` : ''}`,
     ].filter(Boolean).join('\n')),
   });
 
-  const info = await upstream.start();
-  say(`Upstream ready: ${info.serverInfo?.name ?? 'MCP server'} ${info.serverInfo?.version ?? ''}`.trimEnd());
+  if (home) say(`Home configured for ${home.routes.size} participant(s). Member sessions start on demand.`);
+  else {
+    const info = await upstream.start();
+    say(`Upstream ready: ${info.serverInfo?.name ?? 'MCP server'} ${info.serverInfo?.version ?? ''}`.trimEnd());
+  }
 
   let stopping = false;
   const stop = code => {
     if (stopping) return;
     stopping = true;
     connection.stop();
-    upstream.close();
+    (home ?? upstream).close();
     process.exitCode = code;
     // Open handles (stdin, timers) must not keep a stopped adapter alive.
     setTimeout(() => process.exit(code), 500).unref();
@@ -121,13 +142,16 @@ async function run(flags, upstreamArgs) {
 
   if (interactive) {
     createInterface({ input: process.stdin }).on('line', line => {
-      const [word, value] = line.trim().split(/\s+/);
+      const [word, value, participant] = line.trim().split(/\s+/);
       if (!word) return;
       if (word === 'allow' || word === 'deny') {
-        const pairing = gateway.decide(value, word === 'allow');
-        say(pairing ? `${word === 'allow' ? 'Allowed' : 'Denied'} “${pairing.name}”.` : 'No waiting request has that code.');
+        try {
+          const grant = home && word === 'allow' ? home.grant(participant) : undefined;
+          const pairing = gateway.decide(value, word === 'allow', grant);
+          say(pairing ? `${word === 'allow' ? 'Allowed' : 'Denied'} “${pairing.name}”.` : 'No waiting request has that code.');
+        } catch (error) { say(error.message); }
       } else if (word === 'code') void printCode();
-      else if (word === 'agents') say(listAgents(state));
+      else if (word === 'agents') say(home ? JSON.stringify(home.list(), null, 2) : listAgents(state));
       else say('Commands: allow CODE, deny CODE, code, agents. Ctrl-C stops the adapter.');
     });
   }
@@ -141,13 +165,21 @@ async function main() {
     return;
   }
   const { command, flags, positional, upstream } = parse(argv);
+  if (flags.participant && !flags.members) throw new Error('--participant requires --members FILE.');
   switch (command) {
+    case 'home-init':
+      createHomeManifest(flags.members, flags.root, positional);
+      say(`Saved ${positional.length} participant binding(s) in ${flags.members}.`);
+      return;
     case 'run':
-      return run(flags, upstream);
+    case 'run-home':
+      return run(flags, upstream, command === 'run-home');
     case 'approve':
     case 'deny': {
       if (!positional[0] || !flags.state) throw new Error(`usage: ligature-device ${command} CODE --state DIR`);
-      const request = leaveDecision(resolve(flags.state), positional[0], command === 'approve');
+      const grant = flags.members && command === 'approve'
+        ? openHome(flags, openState(flags)).grant(flags.participant) : undefined;
+      const request = leaveDecision(resolve(flags.state), positional[0], command === 'approve', grant);
       if (!request) throw new Error('No waiting request has that code.');
       say(`${command === 'approve' ? 'Allowing' : 'Denying'} “${request.name}” (${request.client}); the caller picks this up on its next check.`);
       return;
@@ -155,7 +187,8 @@ async function main() {
     case 'issue-key': {
       if (!flags.name) throw new Error('usage: ligature-device issue-key --name LABEL --state DIR [--relay URL] [--config FILE]');
       const state = openState(flags);
-      const { agent, token } = state.issueKey(flags.name);
+      const home = flags.members ? openHome(flags, state) : null;
+      const { agent, token } = home ? home.issue(home.grant(flags.participant), flags.name) : state.issueKey(flags.name);
       if (flags.config) {
         // A ready marginalia-connect configuration; the key is written, never printed.
         saveConfig(resolve(flags.config), { address: state.address, token, scopes: ['mcp'], name: agent.name, safetyCode: state.safetyCode, passthrough: true });
@@ -167,10 +200,36 @@ async function main() {
       }
       return;
     }
-    case 'agents':
-      process.stdout.write(listAgents(openState(flags)) + '\n');
+    case 'agents': {
+      const state = openState(flags);
+      process.stdout.write((flags.members ? JSON.stringify(openHome(flags, state).list(), null, 2) : listAgents(state)) + '\n');
       return;
+    }
+    case 'home-call': {
+      if (positional.length !== 1 || !flags.config) throw new Error('usage: ligature-device home-call TOOL --config FILE [--input FILE|-] [--request-id ID]');
+      const client = new SealedClient({ ...loadConfig(resolve(flags.config)), passthrough: true });
+      const args = flags.input ? JSON.parse(readFileSync(flags.input === '-' ? 0 : flags.input, 'utf8')) : {};
+      const params = { name: positional[0], arguments: args };
+      if (flags['request-id']) params._meta = { 'colophon/requestId': flags['request-id'] };
+      const reply = await client.mcp({ jsonrpc: '2.0', id: 1, method: 'tools/call', params });
+      process.stdout.write(JSON.stringify(reply, null, 2) + '\n');
+      if (!reply?.result || reply.result.isError || reply.error) process.exitCode = 1;
+      return;
+    }
+    case 'home-status': {
+      if (!flags.config) throw new Error('usage: ligature-device home-status --config FILE');
+      const client = new SealedClient(loadConfig(resolve(flags.config)));
+      const reply = await client.call('GET', '/api/v1/home/status');
+      if (reply.status !== 200) throw new Error(reply.json?.error?.message ?? `Home answered ${reply.status}.`);
+      process.stdout.write(JSON.stringify(reply.json, null, 2) + '\n');
+      return;
+    }
     case 'revoke': {
+      if (flags.members) {
+        openHome(flags, openState(flags)).revoke(flags.participant, flags.key);
+        say(flags.key ? `Revoked Home key ${flags.key}.` : `Revoked all outstanding Home keys for ${flags.participant}.`);
+        return;
+      }
       if (!positional[0]) throw new Error('usage: ligature-device revoke ID|NAME --state DIR');
       const removed = openState(flags).revoke(positional[0]);
       if (!removed) throw new Error('No issued key has that id or name.');
