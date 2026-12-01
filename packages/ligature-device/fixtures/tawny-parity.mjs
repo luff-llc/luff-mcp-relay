@@ -15,6 +15,7 @@ function prerequisite(name, mode = constants.R_OK) {
 }
 
 const reading = name => `reading.saved__${name}`;
+const passageId = 'fc461632f1600c1ea5cd39c97edac2ac251270a6727acc106488327dbcfd5d29';
 const itemIds = ['tawny-archived', 'tawny-read', 'tawny-unread'];
 
 function assertDenied(reply) {
@@ -51,6 +52,7 @@ async function librarySnapshot(query) {
   assert.deepEqual(threads.map(row => row.thread), ['tawny-highlight']);
   const detail = await query('annotation', { thread: threads[0].thread });
   const head = detail.result.value.value.current;
+  assert.equal(head.anchor.passageID, passageId);
   assert.equal(head.anchor.quote, 'saved passage');
   assert.equal(head.text, 'Return to this.');
 
@@ -63,7 +65,7 @@ async function librarySnapshot(query) {
     assert.equal(body.id, 'tawny-unread');
     assert.equal(body.source, threads[0].source);
     for (const part of body.passages) {
-      assert.equal(part.id, 'p1');
+      assert.equal(part.id, passageId);
       assert.equal(part.startUTF16, text.length);
       passages.push(part);
       text += part.text;
