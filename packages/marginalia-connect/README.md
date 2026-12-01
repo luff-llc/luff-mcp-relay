@@ -140,3 +140,20 @@ member using the original file and request ID while its Colophon receipt is
 retained. After the receipt retention window, inspect the book before deciding
 whether to make a new change. Reads from the other member show what has reached
 its replica, including whether a proposed change has become visible.
+
+### Record what another member can see
+
+The writer can save the actual Home acknowledgment while applying the staged intent. Share the stage and its receipt through the participants' private channel. The stage contains reading data. A reader from the same account uses their own paired key to inspect the entry and export a portable project record.
+
+```sh
+marginalia-connect reading apply add-book.json --config ./editor.json --receipt-out writer-receipt.json
+marginalia-connect reading observe add-book.json --receipt writer-receipt.json \
+  --config ./reader.json --repository "$PROJECT_REPOSITORY_URL" --revision "$PROJECT_COMMIT" \
+  --out-dir ./reading-observation
+```
+
+The observation compares the fields actually staged and the corresponding metadata or plan head against the writer's operation. A head that has since changed fails this current-state check even when the original write was visible earlier. An unpublished write, pending proposal, unavailable Home or missing reader grant yields a check that did not run. The reader does not retry or accept a proposal. If writing the receipt file fails after submission, the response preserves the Home's write outcome along with the local file error.
+
+`project.json` opens in the Typeset desk. Concordance can import the `claims/` and `checks/` files. `observation.json` preserves field match results, digests of the source receipts and the read revision. The portable records omit book IDs, titles, creator names and pairing secrets. They identify the supplied project commit as context. This client authors both records and records the distinct member credential used for the read. An independently authored review and a Galley acceptance remain separate acts.
+
+The motivating conversation was [Devin Demo Strategy](https://chatgpt.com/c/6b0e3d03-b8f8-83e9-99c0-fc1edc920e6e). Its phone-to-Mac-mini example included seeing the change in the library. This observation reads through the member API. A claim about a particular app screen would need an observation from that app.

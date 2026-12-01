@@ -34,7 +34,8 @@ Usage:
   marginalia-connect reading stage-add STAGE --config FILE --id BOOK --title TITLE --creator CREATOR
   marginalia-connect reading stage-edit STAGE --config FILE --id BOOK --expect METADATA_HEAD [--title TITLE] [--creator CREATOR]
   marginalia-connect reading stage-plan STAGE --config FILE --id BOOK --expect PLAN_HEAD --status STATUS
-  marginalia-connect reading apply STAGE --config FILE
+  marginalia-connect reading apply STAGE --config FILE [--receipt-out FILE]
+  marginalia-connect reading observe STAGE --receipt FILE --config READER --repository URL --revision COMMIT --out-dir DIR
   marginalia-connect import-books FILE [--config FILE] [--apply] [--report OUT.json]
 
 Pairing codes appear in Marginalia → Agents. A full library address also works.
@@ -167,7 +168,7 @@ async function main() {
       if (typeof flags.config !== 'string' || !flags.config) throw new Error('Select a paired Home participant with --config FILE.');
       const result = await reading(new SealedClient(loadConfig(flags.config)), positional, flags);
       process.stdout.write(JSON.stringify(result, null, 2) + '\n');
-      if (!['available', 'read', 'written', 'proposed', 'staged'].includes(result.state)) process.exitCode = 1;
+      if (result.receiptError || !['available', 'read', 'written', 'proposed', 'staged', 'observed'].includes(result.state)) process.exitCode = 1;
       return;
     }
     case 'respond': {

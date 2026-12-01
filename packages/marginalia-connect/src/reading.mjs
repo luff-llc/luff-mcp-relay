@@ -1,4 +1,5 @@
 // The transport is the caller's paired Home key. A stage contains an intent, never a credential.
+import { observeReading, writeReceipt } from './reading-evidence.mjs';
 import { randomUUID } from 'node:crypto';
 import { linkSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
@@ -99,12 +100,20 @@ export async function reading(client, positional, flags) {
     if (!client.passthrough) throw fail('refused', 'home_required', 'Use an explicitly paired Ligature Home config.');
     const action = verb?.startsWith('stage-') ? verb.slice(6) : null;
     if (action !== null && !Object.hasOwn(actions, action)) throw new Error('Unknown reading stage operation.');
-    if (!action && !['status', 'list', 'read', 'apply'].includes(verb)) throw new Error('Unknown reading command.');
-    const needsFile = Boolean(action || verb === 'apply');
+    if (!action && !['status', 'list', 'read', 'apply', 'observe'].includes(verb)) throw new Error('Unknown reading command.');
+    const needsFile = Boolean(action || verb === 'apply' || verb === 'observe');
     if (positional.length !== (needsFile ? 2 : 1)) throw new Error('Supply a stage file for stage and apply commands only.');
     const fields = action ? [...actions[action].required, ...actions[action].optional]
-      : verb === 'list' ? ['limit', 'cursor', 'search', 'status', 'ownership'] : verb === 'read' ? ['id'] : [];
+      : verb === 'list' ? ['limit', 'cursor', 'search', 'status', 'ownership'] : verb === 'read' ? ['id'] : verb === 'apply' ? ['receipt-out'] : [];
     const options = Object.fromEntries(Object.entries(flags).filter(([key]) => key !== 'config'));
+    if (verb === 'observe') return await observeReading(file, options, async (stage, identify) => {
+      const home = await discover(client);
+      if (stage.account !== home.account) throw fail('refused', 'wrong_account', 'The reader belongs to a different account.');
+      identify(home);
+      if (stage.member === home.member) throw fail('refused', 'same_member', 'A separate enrolled reader is required.');
+      effect(home, 'book', ['read']);
+      return await invoke(client, 'book', { id: stage.arguments.id });
+    });
     if (!Object.entries(options).every(([key, value]) => fields.includes(key) && typeof value === 'string')) throw new Error('Unexpected or missing reading option.');
     const home = await discover(client);
     if (verb === 'status') return { state: 'available', ...home };
@@ -117,7 +126,8 @@ export async function reading(client, positional, flags) {
       return { state: 'staged', file, ...stage };
     }
     if (verb === 'apply') {
-      const stage = JSON.parse(readFileSync(file, 'utf8'));
+      const stageBytes = readFileSync(file);
+      const stage = JSON.parse(stageBytes);
       if (!stage || stage.format !== format || !Object.hasOwn(actions, stage.action)
           || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(stage.requestId)) throw new Error('Invalid reading stage file.');
       requestId = stage.requestId;
@@ -130,7 +140,12 @@ export async function reading(client, positional, flags) {
         throw fail('refused', 'effect_changed', 'The member effect has changed since staging. Review the new terms.');
       }
       sent = true;
-      return await invoke(client, kind, stage.arguments, requestId);
+      const result = await invoke(client, kind, stage.arguments, requestId);
+      if (options['receipt-out']) {
+        try { writeReceipt(options['receipt-out'], stageBytes, home, result, saveStage); }
+        catch (error) { return { ...result, receiptError: error.message }; }
+      }
+      return result;
     }
     const kind = verb === 'read' ? 'book' : 'books';
     effect(home, kind, ['read']);
