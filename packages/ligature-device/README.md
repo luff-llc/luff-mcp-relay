@@ -138,6 +138,47 @@ device as well. The member's status API is a sealed authenticated
 `GET /api/v1/home/status`. It reports its member ID and tool effects, and
 returns an error when the member cannot be reached.
 
+## Connect a hosted conversation
+
+The supported topology in source is a chat client with a remote MCP connector,
+the relay's per-library OAuth resource, then a connected Home adapter. The
+participant's Colophon member remains on the Home machine. From the machine
+running `run-home`, generate instructions for one enrolled participant.
+
+```sh
+ligature-device hosted-setup --state ./home-device --members ./members.json \
+  --participant reader --output ./reader-connector.json
+```
+
+The file contains the server URL, discovery URLs, expected member and connection
+mode. It contains no bearer or device credentials. It is a setup record for the
+operator and participant. Connector products have their own configuration UI.
+
+1. In a hosted client that supports Streamable HTTP and dynamic OAuth public
+   registration, add the file's `serverUrl` as a remote MCP server and select
+   OAuth. The per-library resource advertises its issuer and the `library`
+   scope. Its public client uses S256 PKCE. The root `/mcp` has a fixed Marginalia
+   catalog, and `/door/mcp` belongs to a separately configured upstream.
+2. Begin authorization in the client. Compare the code on the consent page with
+   the pending request shown by the Home adapter. The display name comes from
+   OAuth registration. Select the participant from the setup file on the Home
+   machine and approve the matching code with the command below.
+3. Return to the hosted conversation and request `ligature_home_status`. Compare
+   its participant, account and member with the file's `expected` values. The
+   status identifies `transport: hosted-oauth` and lists the member's own tool
+   effects. Discover and call permitted tools from that conversation.
+
+```sh
+ligature-device approve-hosted 481-902 --state ./home-device \
+  --members ./members.json --participant reader
+```
+
+The matching request must carry the relay's authenticated chat-pairing proof.
+The Home operator selects the member during approval. This connection supports
+client-initiated conversational turns. The setup and status records explicitly
+report `backgroundDispatch: false`. An offline Home cannot service the call.
+Live provider installation and end-user consent are outstanding acceptance work.
+
 ## How requests reach the upstream
 
 The adapter performs the MCP `initialize` handshake with the upstream once and

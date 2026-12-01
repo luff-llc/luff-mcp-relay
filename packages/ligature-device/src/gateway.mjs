@@ -215,7 +215,7 @@ export class DeviceGateway {
 
   #publishPending() {
     const pending = [...this.pairings.values()].filter(pairing => pairing.state === 'pending')
-      .map(({ id, code, name, client, via, created }) => ({ id, code, name, client, via, created: new Date(created).toISOString() }));
+      .map(({ id, code, name, client, via, hosted, created }) => ({ id, code, name, client, via, hosted, created: new Date(created).toISOString() }));
     writePrivate(this.pendingPath, JSON.stringify({ version: 1, mode: this.home ? 'home' : 'shared', pending }, null, 2) + '\n');
   }
 
@@ -244,20 +244,22 @@ export class DeviceGateway {
     const pairing = {
       id: randomBytes(12).toString('base64url'), secret: randomBytes(24).toString('base64url'), code,
       name: cleanLabel(asked.name), client: cleanLabel(asked.client, 'unknown client').slice(0, 120), via,
-      state: 'pending', created: this.now(),
+      hosted: proof !== undefined, state: 'pending', created: this.now(),
     };
     this.pairings.set(pairing.id, pairing);
     this.#publishPending();
     this.onPairing({ ...pairing, secret: undefined, display: `${code.slice(0, 3)}-${code.slice(3)}` });
-    return { status: 200, body: JSON.stringify({ id: pairing.id, code: `${code.slice(0, 3)}-${code.slice(3)}`, secret: pairing.secret }) };
+    return { status: 200, body: JSON.stringify({ id: pairing.id, code: `${code.slice(0, 3)}-${code.slice(3)}`, secret: pairing.secret,
+      ...(this.home && pairing.hosted ? { approval: 'home-operator' } : {}) }) };
   }
 
   /// Record the local decision for a pending request code. Returns the request, or null.
-  decide(code, allow, grant) {
+  decide(code, allow, grant, hostedOnly = false) {
     this.#expire();
     const digits = codeDigits(code);
     const pairing = [...this.pairings.values()].find(item => item.state === 'pending' && item.code === digits);
     if (!pairing) return null;
+    if (hostedOnly && (!this.home || !pairing.hosted)) throw new Error('This pairing lacks verified hosted OAuth provenance.');
     if (allow && this.home && !this.home.accepts(grant)) throw new Error('Approve the request for a current Home participant.');
     if (allow && !this.home && grant) throw new Error('This adapter serves a shared upstream. Use run-home for participant bindings.');
     pairing.grant = grant;
@@ -284,7 +286,7 @@ export class DeviceGateway {
         } else {
           const record = JSON.parse(decision);
           const pairing = this.pairings.get(record.pairing);
-          if (pairing?.code === name && typeof record.allow === 'boolean') this.decide(name, record.allow, record.grant);
+          if (pairing?.code === name && typeof record.allow === 'boolean') this.decide(name, record.allow, record.grant, record.hostedOnly === true);
         }
       } catch { this.log('Discarded a stale or incompatible pairing decision.'); }
     }
@@ -302,7 +304,7 @@ export class DeviceGateway {
     const via = `paired by ${pairing.via} (${pairing.client})`;
     if (this.home && !this.home.accepts(pairing.grant)) return { status: 200, body: JSON.stringify({ state: 'denied' }) };
     const { agent, token } = this.home
-      ? this.home.issue(pairing.grant, pairing.name, via)
+      ? this.home.issue(pairing.grant, pairing.name, via, pairing.hosted ? 'hosted-oauth' : 'sealed-client')
       : this.state.issueKey(pairing.name, via);
     this.log(`Issued a key to “${agent.name}” (${agent.id}).`);
     return { status: 200, body: JSON.stringify({ state: 'approved', token, scopes: ['mcp'], passthrough: true }) };
@@ -310,18 +312,19 @@ export class DeviceGateway {
 }
 
 /// Used by `ligature-device approve|deny`: leave a decision for the running adapter.
-export function leaveDecision(directory, code, allow, grant) {
+export function leaveDecision(directory, code, allow, grant, hostedOnly = false) {
   const digits = codeDigits(code);
   let snapshot;
   try { snapshot = JSON.parse(readFileSync(join(directory, 'pending.json'), 'utf8')); } catch { return null; }
   const request = snapshot.pending?.find(item => item.code === digits);
   if (!request) return null;
+  if (hostedOnly && (snapshot.mode !== 'home' || request.hosted !== true)) throw new Error('The request does not come from the relay OAuth flow.');
   if (allow && snapshot.mode === 'home' && !grant) throw new Error('A Home approval requires --members FILE and --participant ID.');
   if (allow && snapshot.mode !== 'home' && grant) throw new Error('The running adapter serves a shared upstream.');
   mkdirSync(join(directory, 'approvals'), { recursive: true, mode: 0o700 });
   // A running older generic adapter understands only the original text form.
   if (!request.id && grant) throw new Error('This running adapter does not support Home bindings.');
-  const decision = request.id ? JSON.stringify({ pairing: request.id, allow, grant }) : (allow ? 'allow' : 'deny');
+  const decision = request.id ? JSON.stringify({ pairing: request.id, allow, grant, hostedOnly }) : (allow ? 'allow' : 'deny');
   writePrivate(join(directory, 'approvals', digits), decision + '\n');
   return request;
 }

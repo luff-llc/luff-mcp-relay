@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Serve a local stdio MCP server as a device behind a Ligature relay.
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { SealedClient, loadConfig, saveConfig } from 'marginalia-connect';
@@ -22,6 +22,8 @@ Usage:
   ligature-device approve CODE --state DIR --members FILE --participant ID
   ligature-device agents --state DIR --members FILE
   ligature-device revoke --state DIR --members FILE --participant ID [--key KEY_ID]
+  ligature-device hosted-setup --state DIR --members FILE --participant ID [--output FILE]
+  ligature-device approve-hosted CODE --state DIR --members FILE --participant ID
   ligature-device home-status --config FILE
   ligature-device home-call TOOL --config FILE [--input FILE|-] [--request-id ID]
   ligature-device approve CODE --state DIR        allow a waiting pairing request (deny CODE refuses it)
@@ -92,7 +94,7 @@ async function run(flags, upstreamArgs, homeMode) {
       pairing.via.startsWith('chat app') ? '  The relay can read what a chat app sends and receives.' : '',
       'Allow it only if the caller shows the same two codes:',
       interactive ? `  type  allow ${pairing.display}${home ? ' PARTICIPANT' : ''}  or  deny ${pairing.display}`
-        : `  ligature-device approve ${pairing.display} --state ${flags.state}${home ? ` --members ${flags.members} --participant ID` : ''}`,
+        : `  ligature-device ${home && pairing.hosted ? 'approve-hosted' : 'approve'} ${pairing.display} --state ${flags.state}${home ? ` --members ${flags.members} --participant ID` : ''}`,
     ].filter(Boolean).join('\n')),
   });
 
@@ -174,14 +176,45 @@ async function main() {
     case 'run':
     case 'run-home':
       return run(flags, upstream, command === 'run-home');
+    case 'hosted-setup': {
+      if (!flags.state) throw new Error('Provide the running Home device state directory.');
+      const state = DeviceState.open(resolve(flags.state));
+      if (!state.relay.startsWith('https://')) throw new Error('Hosted clients need a reachable HTTPS relay.');
+      const home = openHome(flags, state);
+      const grant = home.grant(flags.participant);
+      const route = home.routes.get(grant.participant);
+      const issuer = `${state.relay}/t/${state.tunnel}`;
+      // Only the per-library resource is portable. Device addresses for the
+      // sealed bridge carry a key fragment and are a different entry point.
+      const setup = {
+        format: 'ligature.hosted-mcp-setup/v1',
+        serverUrl: issuer + '/mcp',
+        transport: 'streamable-http',
+        authorization: {
+          type: 'oauth2', scope: 'library', registration: 'dynamic-public-client', pkce: 'S256', issuer,
+          resourceMetadataUrl: `${state.relay}/.well-known/oauth-protected-resource/t/${state.tunnel}/mcp`,
+          authorizationServerMetadataUrl: `${state.relay}/.well-known/oauth-authorization-server/t/${state.tunnel}`,
+        },
+        expected: { participant: route.participant, account: route.account, member: route.member },
+        discoveryTool: 'ligature_home_status',
+        invocation: 'interactive-only', backgroundDispatch: false, approval: 'home-operator',
+      };
+      const text = JSON.stringify(setup, null, 2) + '\n';
+      if (flags.output) writeFileSync(resolve(flags.output), text, { flag: 'wx', mode: 0o600 });
+      else process.stdout.write(text);
+      return;
+    }
     case 'approve':
+    case 'approve-hosted':
     case 'deny': {
       if (!positional[0] || !flags.state) throw new Error(`usage: ligature-device ${command} CODE --state DIR`);
-      const grant = flags.members && command === 'approve'
-        ? openHome(flags, openState(flags)).grant(flags.participant) : undefined;
-      const request = leaveDecision(resolve(flags.state), positional[0], command === 'approve', grant);
+      const allow = command !== 'deny';
+      const hostedOnly = command === 'approve-hosted';
+      if (hostedOnly && !flags.members) throw new Error('Hosted approval requires --members FILE and --participant ID.');
+      const grant = flags.members && allow ? openHome(flags, openState(flags)).grant(flags.participant) : undefined;
+      const request = leaveDecision(resolve(flags.state), positional[0], allow, grant, hostedOnly);
       if (!request) throw new Error('No waiting request has that code.');
-      say(`${command === 'approve' ? 'Allowing' : 'Denying'} “${request.name}” (${request.client}); the caller picks this up on its next check.`);
+      say(`${allow ? 'Allowing' : 'Denying'} “${request.name}” (${request.client}); the caller picks this up on its next check.`);
       return;
     }
     case 'issue-key': {

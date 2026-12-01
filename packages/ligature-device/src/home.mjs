@@ -103,13 +103,13 @@ export class HomeMembers {
     return Boolean(route && route.binding === grant.binding && grant.generation === this.#epoch(route.participant));
   }
 
-  issue(grant, name, via = 'issued locally') {
+  issue(grant, name, via = 'issued locally', transport = 'sealed-client') {
     if (!this.accepts(grant)) throw new Error('This Home grant changed. Authorize the current member again.');
     const route = this.routes.get(grant.participant);
     if (enrollment(route) !== route.member) throw new Error('The enrolled member no longer matches the pinned key ID.');
     const id = randomBytes(12).toString('hex');
     const token = 'mrg_home_' + id + '_' + randomBytes(32).toString('base64url');
-    const agent = { id, ...grant, name: cleanLabel(name), via, created: new Date().toISOString(), hash: sha256(token) };
+    const agent = { id, ...grant, name: cleanLabel(name), via, transport, created: new Date().toISOString(), hash: sha256(token) };
     writePrivate(join(this.keysPath, id + '.json'), JSON.stringify(agent));
     return { agent, token };
   }
@@ -152,7 +152,7 @@ export class HomeMembers {
       const raw = readOptional(join(this.keysPath, file));
       if (raw === null) continue;
       const agent = JSON.parse(raw);
-      if (this.accepts(agent)) rows.get(agent.participant).keys.push({ id: agent.id, name: agent.name, created: agent.created });
+      if (this.accepts(agent)) rows.get(agent.participant).keys.push({ id: agent.id, name: agent.name, transport: agent.transport ?? 'unspecified', created: agent.created });
     }
     return [...rows.values()];
   }
@@ -167,7 +167,10 @@ export class HomeMembers {
 
   async status(agent, beforeSend) {
     const route = this.routes.get(agent.participant);
-    const identity = { participant: route.participant, account: route.account, member: route.member };
+    const identity = { participant: route.participant, account: route.account, member: route.member,
+      transport: agent.transport ?? 'unspecified',
+      invocation: agent.transport === 'hosted-oauth' ? 'interactive-only' : 'client-initiated',
+      backgroundDispatch: false };
     const response = await this.upstream(agent).request('tools/list', {}, beforeSend);
     if (!Array.isArray(response.result?.tools)) throw new UpstreamError('The member could not list its tools.');
     const tools = response.result.tools.map(tool => ({ name: tool.name, effect: tool._meta?.['colophon/effect'] ?? 'unknown' }));

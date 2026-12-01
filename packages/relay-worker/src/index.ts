@@ -953,7 +953,7 @@ export class Tunnel extends DurableObject<Env> {
     if (opened && [429, 503, 504].includes(opened.status)) {
       return this.page('Open Marginalia', `<h1>Could not reach Marginalia</h1><p>Open Marginalia on your device, then ${retryLink}.</p>`, opened.status);
     }
-    let pairing: { id: string; code: string; secret: string } | null = null;
+    let pairing: { id: string; code: string; secret: string; approval?: string } | null = null;
     try { if (opened?.status === 200) pairing = JSON.parse(opened.body); } catch { /* Show an actionable device error below. */ }
     if (!pairing || typeof pairing.id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(pairing.id) || typeof pairing.code !== 'string' || typeof pairing.secret !== 'string') {
       return this.page('Marginalia', `<h1>Could not ask your device</h1><p>Too many requests may be waiting for approval. Open Marginalia, answer them, then ${retryLink}.</p>`, 503);
@@ -964,10 +964,18 @@ export class Tunnel extends DurableObject<Env> {
       scopes: ['library'], pairing: pairing.id, secret: pairing.secret, code: pairing.code, expires: Date.now() + 10 * 60_000, resource: this.resource(tunnel), tunnel,
     });
     const status = `${this.universal ? '' : `/t/${tunnel}`}/oauth/authorize/status?request=${encodeURIComponent(id)}`;
-    return this.page('Allow in Marginalia', `${signInSteps(2, client.name)}<h1>Allow ${escapeHTML(client.name)} in Marginalia</h1>
-<p>Marginalia is asking on your device now. Check it shows this code, choose what ${escapeHTML(client.name)} may read, and allow it with Face ID or your passcode.</p><div class="code">${escapeHTML(pairing.code)}</div>
-<p id="state" class="note waiting">Waiting for you to allow it…</p>
-<p class="note">When you allow it, this page returns you to ${escapeHTML(client.name)}. It reaches your library through Marginalia Relay, which can read what it sends and receives; remove it any time in Agents.</p>
+    const home = !this.universal && pairing.approval === 'home-operator';
+    const heading = home ? 'Connect a Home participant' : `Allow ${escapeHTML(client.name)} in Marginalia`;
+    const instruction = home
+      ? `Ask the Home operator to approve this code for the intended participant. The registered client label is <b>${escapeHTML(client.name)}</b>.`
+      : `Marginalia is asking on your device now. Check it shows this code, choose what ${escapeHTML(client.name)} may read, and allow it with Face ID or your passcode.`;
+    const detail = home
+      ? 'The relay can read these calls and replies. Approval binds this connection to the selected Home member and its current tools. The Home operator can revoke it.'
+      : `When you allow it, this page returns you to ${escapeHTML(client.name)}. It reaches your library through Marginalia Relay, which can read what it sends and receives; remove it any time in Agents.`;
+    return this.page(home ? 'Home approval' : 'Allow in Marginalia', `${home ? '' : signInSteps(2, client.name)}<h1>${heading}</h1>
+<p>${instruction}</p><div class="code">${escapeHTML(pairing.code)}</div>
+<p id="state" class="note waiting">Waiting for approval…</p>
+<p class="note">${detail}</p>
 <script>
 const poll = async () => {
   try {
