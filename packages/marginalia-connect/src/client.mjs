@@ -13,12 +13,15 @@ export class RelayError extends Error {
 }
 
 export class SealedClient {
-  constructor({ address, token = null, fetchImpl = fetch }) {
+  /// `passthrough` is for a device that serves some other MCP server's tools: messages go
+  /// through as they are, with no Marginalia write handling (command ids, offline queueing).
+  constructor({ address, token = null, fetchImpl = fetch, passthrough = false }) {
     this.address = address;
     this.target = parseAddress(address);
     this.safetyCode = safetyCode(this.target.devicePublicKey);
     this.token = token;
     this.fetch = fetchImpl;
+    this.passthrough = passthrough === true;
   }
 
   /// One gateway call. Returns {status, json} from the device, or {queued} when the
@@ -53,7 +56,7 @@ export class SealedClient {
   /// relay may hold them for an offline device and a retry never duplicates.
   async mcp(message) {
     let queued = false;
-    if (message.method === 'tools/call' && WRITE_TOOLS.has(message.params?.name)) {
+    if (!this.passthrough && message.method === 'tools/call' && WRITE_TOOLS.has(message.params?.name)) {
       message = structuredClone(message);
       message.params.arguments ??= {};
       // Separate user requests with identical arguments are distinct writes. Callers
@@ -70,6 +73,13 @@ export class SealedClient {
           content: [{ type: 'text', text: `Queued, not yet applied: the user's device is offline. Marginalia Relay holds this sealed write and delivers it when Marginalia next connects. command_id ${commandId}; check later with get_item or library_changes before telling the user it is saved.` }],
         },
       };
+    }
+    // A refusal by the device itself (a revoked key, a stale clock) is not a JSON-RPC
+    // message; raise it so that the caller reports it as one.
+    if (result.status >= 400 && result.json?.jsonrpc !== '2.0') {
+      const error = result.json?.error ?? {};
+      throw new RelayError(result.status, typeof error.code === 'string' ? error.code : 'device_error',
+        typeof error.message === 'string' ? error.message : `The device answered ${result.status}.`);
     }
     if (result.status === 202 || result.json === null) return null;
     return result.json;
@@ -135,7 +145,8 @@ export async function pair({ address, name, scopes, configPath, fetchImpl = fetc
     const polled = await client.call('GET', `/api/v1/pairings/${opened.json.id}`, { headers: { 'x-pairing-secret': opened.json.secret } });
     const state = polled.json?.state;
     if (state === 'approved') {
-      const config = { address, token: polled.json.token, scopes: polled.json.scopes, name, safetyCode: client.safetyCode };
+      const config = { address, token: polled.json.token, scopes: polled.json.scopes, name, safetyCode: client.safetyCode,
+        ...(polled.json.passthrough === true ? { passthrough: true } : {}) };
       saveConfig(configPath, config);
       return config;
     }

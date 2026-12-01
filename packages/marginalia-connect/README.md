@@ -36,6 +36,8 @@ node bin/marginalia-connect.mjs mcp --config ./local-agent.json
 
 For a local HTTP caller, use `proxy --config ./local-agent.json --port 18900`. The proxy listens on `127.0.0.1` and forwards each call through the sealed channel. `call --config ./local-agent.json GET /api/v1/items` makes a direct gateway call. `respond --config ./local-agent.json --run "claude -p" --once` answers currently pending text requests with the named local command; the command must already be installed and suitable for your data. See `--help` for every command and option.
 
+A device run by [`ligature-device`](https://github.com/luff-llc/luff-mcp-relay/tree/main/packages/ligature-device) serves some other MCP server's tools. Pairing with it saves `"passthrough": true` in the config file (or pass `mcp --passthrough`): messages then go through as they are, without Marginalia's command ids or offline queueing for writes.
+
 ## Import reading history
 
 `import-books` accepts a JSON file shaped for Marginalia's `import_book_history` tool. Each source record needs a stable key so rerunning a page does not duplicate it:
