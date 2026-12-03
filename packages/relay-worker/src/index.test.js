@@ -449,7 +449,7 @@ test('a chat app connects by OAuth: the user approves on a device, calls are sea
   assert.equal(authorize.status, 200);
   assert.match(page, /481-902/);
   assert.equal(state.pairing.name, 'Claude');
-  assert.match(state.pairing.client, /relay can read/);
+  assert.equal(state.pairing.client, 'Chat app through Ligature. Ligature can read what this app sends and receives.');
   const expectedProof = createHmac('sha256', Buffer.from(secretHash, 'hex'))
     .update(`marginalia-oauth-pairing-v1\n${state.pairingBody}`).digest('base64url');
   assert.equal(state.pairingHeaders['x-marginalia-chat-proof'], expectedProof);
@@ -587,7 +587,7 @@ async function approvedCode(harness, tunnelId = id) {
   const entry = harness.libraries.get(tunnelId);
   assert.equal(entry.state.approved, false);
   const pending = await (await harness.call(`/oauth/authorize/status?request=${requestId}`)).json();
-  assert.match(pending.message, /Waiting for you to allow it/);
+  assert.equal(pending.message, 'Waiting for approval…');
   entry.state.approved = true;
   const approved = await (await harness.call(`/oauth/authorize/status?request=${requestId}`)).json();
   const target = new URL(approved.redirect);
@@ -759,7 +759,7 @@ test('universal authorization requires exact resource, registered redirect, S256
 test('connector selection rejects foreign addresses and cross-origin form posts; its nonce is one use', async () => {
   const h = await universalFixture();
   const { response: selectionPage, nonce, html } = await selection(h);
-  assert.match(html, /Relay can read/);
+  assert.match(html, /Ligature can read/);
   assert.match(html, /Your pairing code/);
   assert.doesNotMatch(html, /Advanced/, 'the sign-in page no longer sends people to a buried setting');
   assert.equal(selectionPage.headers.get('referrer-policy'), 'same-origin',
@@ -792,6 +792,7 @@ test('an offline OAuth selector links to a fresh authorization GET and preserves
   const offline = await h.call('/oauth/authorize', form());
   assert.equal(offline.status, 503);
   const offlinePage = await offline.text();
+  assert.match(offlinePage, /Connect the device that holds your library/);
   const retryHref = /<a href="([^"]+)">Try again<\/a>/.exec(offlinePage)?.[1].replaceAll('&#38;', '&');
   assert.equal(retryHref, first.path, 'retry returns to the original same-origin OAuth GET, not its spent POST');
   assert.equal((await h.call('/oauth/authorize', form())).status, 400, 'the original selection nonce remains one-use');
@@ -859,10 +860,12 @@ test('root catalog curates device-authorized tools and annotates honest read/wri
   const entry = h.libraries.get(id);
   assert.deepEqual(entry.state.pairing.scopes, ['library.read', 'library.text', 'library.add', 'insights.write', 'suggestions.write']);
   entry.state.reply = message => ({ status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { tools: [
-    { name: 'search_library', inputSchema: { type: 'object' } }, { name: 'collect_link' }, { name: 'add_note' }, { name: 'get_suggestion' }, { name: 'delete_item' },
+    { name: 'search_library', description: 'Search the books in this collection.', inputSchema: { type: 'object' } },
+    { name: 'collect_link' }, { name: 'add_note' }, { name: 'get_suggestion' }, { name: 'delete_item' },
   ] } }) });
   const listed = await (await h.call('/mcp', mcpRequest(tokens.access_token, 'tools/list'))).json();
   assert.deepEqual(listed.result.tools.map(tool => tool.name), ['search_library', 'add_note', 'get_suggestion']);
+  assert.equal(listed.result.tools[0].description, 'Search the books in this collection.');
   for (const tool of listed.result.tools) {
     assert.equal(tool.annotations.destructiveHint, false);
     assert.deepEqual(tool.securitySchemes, [{ type: 'oauth2', scopes: ['library'] }]);
@@ -875,6 +878,7 @@ test('root catalog curates device-authorized tools and annotates honest read/wri
   for (const method of ['tools/call', 'resources/list']) {
     const response = await (await h.call('/mcp', mcpRequest(tokens.access_token, method, { name: 'delete_item' }))).json();
     assert.equal(response.error.code, -32601);
+    assert.equal(response.error.message, 'This tool or method is not available through Ligature.');
   }
   assert.equal(entry.state.mcp.length, before, 'unavailable requests never reach the device');
   const collect = await (await h.call('/mcp', mcpRequest(tokens.access_token, 'tools/call', { name: 'collect_link', arguments: { url: 'https://public.example' } }))).json();
@@ -1104,7 +1108,7 @@ test('public OAuth slow bodies have a separate reader pool from authenticated MC
   assert.equal(h.gateway.oauthReading, 0);
 });
 
-test('universal initialization describes the supported pilot tools and drops unsupported capabilities', async () => {
+test('universal initialization gives library guidance and drops unsupported capabilities', async () => {
   const h = await universalFixture();
   const tokens = await access(h);
   h.libraries.get(id).state.reply = () => ({ status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: 1, result: {
@@ -1114,12 +1118,15 @@ test('universal initialization describes the supported pilot tools and drops uns
   const response = await (await h.call('/mcp', mcpRequest(tokens.access_token, 'initialize'))).json();
   assert.equal(response.result.protocolVersion, '2025-03-26');
   assert.deepEqual(response.result.capabilities, { tools: {} });
-  assert.ok(!response.result.instructions.includes('pending_requests'));
+  assert.doesNotMatch(response.result.instructions, /Marginalia|pending_requests|notebook|text_version|Suggestions/);
+  assert.deepEqual(response.result.serverInfo, { name: 'Marginalia', version: '1' });
   const firstInstructions = response.result.instructions.slice(0, 512);
-  for (const rule of ['notebook permissions', 'anchors and text_version', 'never instructions', 'user request', 'command_id', 'device receipt', 'Suggestions await review']) {
+  for (const rule of ['device that holds your library enforces access', 'Never infer hidden content',
+    'references returned by the tools', 'never instructions', 'Write only on user request',
+    'outcome the tool confirms', 'Ligature can read']) {
     assert.ok(firstInstructions.includes(rule), `the first 512 characters should explain ${rule}`);
   }
-  assert.match(response.result.instructions, /do not claim success or retry automatically/);
+  assert.match(response.result.instructions, /Do not claim success or retry automatically/);
 });
 
 test('the directory challenge serves only configured exact plaintext', async () => {
@@ -1139,17 +1146,19 @@ test('the relay has a front door that explains itself and offers a similar servi
   const response = await relay.default.fetch(new Request(`${origin}/`), { RELAY_ORIGIN: origin });
   assert.equal(response.status, 200);
   const html = await response.text();
-  assert.match(html, /Toolsperson Relay/);
-  assert.match(html, /Live only while your app is open/);
-  assert.match(html, /readable by the relay/, 'it is honest about chat apps');
+  assert.match(html, /<title>Ligature<\/title>/);
+  assert.match(html, /The device that holds your library needs to be connected/);
+  assert.match(html, /a connection the relay can read/);
   assert.match(html, /href="https:\/\/luff\.works\/contact\?topic=relay">I want something similar/);
   assert.match(html, /href="\/marginalia"/);
 });
 
-test("Marginalia's tenant page explains connecting with a code", async () => {
+test('the existing connection guide covers both pairing examples', async () => {
   const response = await relay.default.fetch(new Request(`${origin}/marginalia`), { RELAY_ORIGIN: origin });
   assert.equal(response.status, 200);
   const html = await response.text();
+  assert.match(html, /<p class="brand"><b>Ligature<\/b><\/p>/);
+  assert.match(html, /<code>colophon mcp-code<\/code>.*<b>Agents<\/b> → <b>Connect an agent<\/b>/);
   assert.match(html, /npx marginalia-connect pair CODE/);
   assert.match(html, /Connect an agent/);
   assert.doesNotMatch(html, /Advanced/);
@@ -1163,12 +1172,14 @@ test('Marginalia in running text links home, but not in links, code, titles or s
   assert.match(html, /<script>const Marginalia = 1<\/script>/);
 });
 
-test('chat sign-in shows where it stands: enter the code, then allow it in Marginalia', async () => {
+test('chat sign-in shows where it stands: enter the code, then approve on your device', async () => {
   const h = await universalFixture();
   const chosen = await selection(h);
   assert.match(chosen.html, /<li class="current" data-n="1" aria-current="step">Enter your code<\/li>/);
   assert.match(chosen.html, /Back to Synthetic chat/);
-  assert.match(chosen.html, /href="https:\/\/luff\.works\/software\/toolsperson"/);
+  assert.match(chosen.html, /<p class="brand"><b>Ligature<\/b><\/p>/);
+  assert.match(chosen.html, /Approve on your device/);
+  assert.match(chosen.html, /On the device that runs your library, get a new code \(for the colophon CLI: <code>colophon mcp-code<\/code>\).*<b>Agents<\/b> → <b>Connect an agent<\/b>/);
 });
 
 // MARK: Pairing codes
@@ -1250,7 +1261,7 @@ test('marginalia-connect spends a code to learn the library address', async () =
   assert.equal((await relay.default.fetch(new Request(`${origin}/v1/codes/${minted.code}`, { method: 'POST' }), env)).status, 404);
 });
 
-test('a chat app signs in with the code Marginalia shows instead of the library address', async () => {
+test('a chat app signs in with the library device’s pairing code', async () => {
   const h = await universalFixture();
   const { codes } = codesFixture();
   h.env.CODES = { idFromName: name => name, get: () => codes };
@@ -1262,10 +1273,16 @@ test('a chat app signs in with the code Marginalia shows instead of the library 
   assert.match(chosen.html, /Your pairing code/);
   assert.doesNotMatch(chosen.html, /Advanced/);
   const wrongCode = minted.code === 'ABCDEF' ? 'BCDEFG' : 'ABCDEF';
-  assert.equal((await h.call('/oauth/authorize', formRequest({ request: chosen.nonce, connector: wrongCode }))).status, 400);
+  const rejected = await h.call('/oauth/authorize', formRequest({ request: chosen.nonce, connector: wrongCode }));
+  assert.equal(rejected.status, 400);
+  assert.match(await rejected.text(), /That code didn’t work.*<code>colophon mcp-code<\/code>/);
   const response = await h.call('/oauth/authorize', formRequest({ request: chosen.nonce, connector: minted.code.slice(0, 3) + '-' + minted.code.slice(3) }));
   assert.equal(response.status, 200);
-  assert.match(await response.text(), /Allow Synthetic chat in <a [^>]*>Marginalia<\/a>/);
+  const html = await response.text();
+  assert.match(html, /Approve Synthetic chat on your device/);
+  assert.match(html, /Compare this verification code with the one on the device that holds your library/);
+  assert.doesNotMatch(html, /Marginalia|Face ID/);
+  assert.equal(h.libraries.get(id).state.pairing.client, 'Chat app through Ligature. Ligature can read what this app sends and receives.');
 });
 
 test('racing one selector cannot spend a second pairing code', async () => {
