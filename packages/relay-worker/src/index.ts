@@ -766,10 +766,12 @@ export async function verifyAppStoreTransaction(jws: string, settings: AppStoreS
   }
 }
 
-/// The entitlement a verified Taupe Tunnel transaction grants, or why it grants none.
-export function tunnelEntitlement(payload: Record<string, unknown>, now = Date.now(), renewal?: Record<string, unknown>): Entitlement | { reason: string } {
-  if (payload.bundleId !== TAUPE_BUNDLE_ID) return { reason: 'This purchase is for another app.' };
-  if (typeof payload.productId !== 'string' || !payload.productId.startsWith(TUNNEL_PRODUCT_PREFIX)) return { reason: 'This purchase is not Taupe Tunnel.' };
+/// The entitlement a verified subscription transaction grants (Taupe Tunnel unless `rules` names
+/// another app's purchases), or why it grants none.
+export function tunnelEntitlement(payload: Record<string, unknown>, now = Date.now(), renewal?: Record<string, unknown>,
+  rules: { bundleId: string; products: string[]; subscription: string } = { bundleId: TAUPE_BUNDLE_ID, products: [TUNNEL_PRODUCT_PREFIX], subscription: 'Taupe Tunnel' }): Entitlement | { reason: string } {
+  if (payload.bundleId !== rules.bundleId) return { reason: 'This purchase is for another app.' };
+  if (typeof payload.productId !== 'string' || !rules.products.some(prefix => (payload.productId as string).startsWith(prefix))) return { reason: `This purchase is not ${rules.subscription}.` };
   if (payload.revocationDate) return { reason: 'This purchase was refunded or revoked.' };
   if (renewal && (renewal.originalTransactionId !== payload.originalTransactionId
     || renewal.productId !== payload.productId || renewal.environment !== payload.environment)) {
@@ -859,7 +861,8 @@ async function appStoreNotification(request: Request, env: Env): Promise<Respons
   if ('reason' in verified) return refused(verified.reason);
   const notification = verified.payload;
   const data = notification.data as Record<string, unknown> | undefined;
-  if (!data || data.bundleId !== TAUPE_BUNDLE_ID) return refused('This notification is for another app.');
+  const rules = allPurchaseRules(settings as unknown as Record<string, unknown>).find(candidate => candidate.bundleId === data?.bundleId);
+  if (!data || !rules) return refused('This notification is for another app.');
   const environment = data.environment;
   const policyReason = appStoreEnvironmentReason(environment, settings);
   if (policyReason) return refused(policyReason);
@@ -877,7 +880,7 @@ async function appStoreNotification(request: Request, env: Env): Promise<Respons
     if ('reason' in nested) return refused(nested.reason);
     if (nested.payload.environment !== environment) return refused('The signed environments do not match.');
     if (field === 'signedTransactionInfo') {
-      if (nested.payload.bundleId !== TAUPE_BUNDLE_ID) return refused('This purchase is for another app.');
+      if (nested.payload.bundleId !== rules.bundleId) return refused('This purchase is for another app.');
       transaction = nested.payload;
     } else { renewal = nested.payload; }
   }
@@ -891,8 +894,8 @@ async function appStoreNotification(request: Request, env: Env): Promise<Respons
   if (!transaction || typeof transaction.originalTransactionId !== 'string' || !transaction.originalTransactionId
     || typeof transaction.transactionId !== 'string' || !transaction.transactionId
     || typeof transaction.purchaseDate !== 'number' || !Number.isFinite(transaction.purchaseDate)
-    || typeof transaction.productId !== 'string' || !transaction.productId.startsWith(TUNNEL_PRODUCT_PREFIX)) {
-    return refused('Missing Taupe Tunnel transaction.');
+    || typeof transaction.productId !== 'string' || !rules.products.some(prefix => (transaction.productId as string).startsWith(prefix))) {
+    return refused(`Missing ${rules.app.subscription} transaction.`);
   }
   if (renewal && renewal.originalTransactionId !== transaction.originalTransactionId) return refused('The signed purchases do not match.');
   if (grace && (!renewal || renewal.productId !== transaction.productId
@@ -915,10 +918,16 @@ async function appStoreNotification(request: Request, env: Env): Promise<Respons
   return json(200, { ok: true });
 }
 
-export function tunnelRequiredPage(): Response {
-  return htmlPage('Taupe Tunnel', `<h1>This library needs Taupe Tunnel</h1>
+export function tunnelRequiredPage(app: AppGatewayConfig | null = APP_GATEWAYS.taupe): Response {
+  if (app?.key === 'taupe') {
+    return htmlPage('Taupe Tunnel', `<h1>This library needs Taupe Tunnel</h1>
 <p>Chat apps and agents reach a Taupe library through Taupe Tunnel. In Taupe, open <b>Settings</b> → <b>Agents</b> → <b>Taupe Tunnel</b> to subscribe, then start again from the app you are connecting.</p>
 <p class="note">Your library stays on your devices either way. Agents on the Mac that holds it, and reading it on the web, are free.</p>`, { status: 402, brand: 'Taupe', footer: true });
+  }
+  const name = app?.subscription ?? 'a subscription';
+  return htmlPage('Subscription needed', `<h1>This library needs ${escapeHTML(name)}</h1>
+<p>Chat apps reach your library through a hosted relay, which is part of ${escapeHTML(name)}. ${app ? `${app.subscribeSteps}, then start` : 'Subscribe in the app that holds your library, then start'} again from the app you are connecting.</p>
+<p class="note">Your library stays on your devices either way.</p>`, { status: 402, brand: app?.brand ?? 'Ligature', footer: true });
 }
 
 export default {
@@ -1078,11 +1087,17 @@ export class Tunnel extends DurableObject<Env> {
   }
 
   private async receiveEntitlement(socket: WebSocket, jws: string, renewalJWS?: string): Promise<void> {
+    const rules = purchaseRules(this.env as unknown as Record<string, unknown>, await this.ctx.storage.get<string>('app'));
+    if (!rules) {
+      socket.send(JSON.stringify({ type: 'entitlement', active: false, reason: 'This app’s subscription can’t be checked here yet.' }));
+      return;
+    }
     const verified = await verifyAppStoreTransaction(jws, this.env as unknown as Record<string, string | undefined>);
     const renewal = renewalJWS === undefined ? undefined
       : await verifyAppStoreTransaction(renewalJWS, this.env as unknown as Record<string, string | undefined>);
     const granted = renewal && 'reason' in renewal ? renewal
-      : 'payload' in verified ? tunnelEntitlement(verified.payload, Date.now(), renewal && 'payload' in renewal ? renewal.payload : undefined) : verified;
+      : 'payload' in verified ? tunnelEntitlement(verified.payload, Date.now(), renewal && 'payload' in renewal ? renewal.payload : undefined,
+        { bundleId: rules.bundleId, products: rules.products, subscription: rules.app.subscription }) : verified;
     if ('reason' in granted) {
       console.warn('Taupe Tunnel entitlement refused:', { reason: granted.reason, ...appStoreLogContext(jws) });
       socket.send(JSON.stringify({ type: 'entitlement', active: false, reason: granted.reason }));
@@ -1360,7 +1375,7 @@ export class Tunnel extends DurableObject<Env> {
   /// A sealed call to the device, as the relay acting for a chat app or the hosted agent.
   protected async sealedCall(method: string, path: string, headers: Record<string, string>, body: string, _tunnel?: string):
     Promise<{ status: number; body: string } | null> {
-    if (await this.paywalled()) return { status: 402, body: JSON.stringify({ error: { code: 'tunnel_required', message: 'This library needs Taupe Tunnel for chat apps.' } }) };
+    if (await this.paywalled()) return { status: 402, body: JSON.stringify({ error: { code: 'tunnel_required', message: subscriptionNeeded(appGateway(await this.ctx.storage.get<string>('app'))) } }) };
     const key = await this.ctx.storage.get<string>('deviceKey');
     if (!key) return null;
     // Only the authenticated tunnel can mark an OAuth chat pairing. A computer
@@ -1457,7 +1472,7 @@ ${intro}
 ${card}`, 200, 'same-origin');
     }
     // A Taupe library is Taupe's: name it, and ask for Taupe Tunnel before anything else.
-    if (await this.chatPaywalled(tunnel)) return tunnelRequiredPage();
+    if (await this.chatPaywalled(tunnel)) return tunnelRequiredPage(app);
     if (!(await this.chatAvailable(tunnel))) {
       return app
         ? this.page(`Open ${app.brand}`, `<h1>Open ${app.brand}</h1><p>To connect <b>${escapeHTML(client.name)}</b>, open ${app.brand} on your ${app.devices}, then ${retryLink}.</p>`, 503)
@@ -1469,7 +1484,7 @@ ${card}`, 200, 'same-origin');
         : 'Chat app through Ligature. Ligature can read what this app sends and receives.',
       scopes: app ? app.scopes : ['library.read', 'library.text', 'library.add', 'insights.write', ...(this.universal ? ['suggestions.write'] : [])],
     }), tunnel);
-    if (opened?.status === 402) return tunnelRequiredPage();
+    if (opened?.status === 402) return tunnelRequiredPage(app);
     if (opened && [429, 503, 504].includes(opened.status)) {
       return app
         ? this.page(`Open ${app.brand}`, `<h1>Could not reach ${app.brand}</h1><p>Open ${app.brand} on your device, then ${retryLink}.</p>`, opened.status)
@@ -1517,7 +1532,11 @@ poll();
     if (!request || request.expires < Date.now()) return json(200, { message: 'This request expired. Start again from the app.', done: true });
     const polled = await this.sealedCall('GET', `/api/v1/pairings/${request.pairing}`, { 'x-pairing-secret': request.secret }, '', request.tunnel);
     if (!polled) return json(200, { message: 'Waiting for your device…' });
-    if (polled.status === 402) return json(200, { message: 'This library needs Taupe Tunnel. Subscribe in Taupe, then start again from the app.', done: true });
+    if (polled.status === 402) {
+      const app = this.universal ? this.app : appGateway(await this.appName());
+      return json(200, { message: app?.key === 'taupe' ? 'This library needs Taupe Tunnel. Subscribe in Taupe, then start again from the app.'
+        : `This library needs ${app?.subscription ?? 'a subscription'}. Subscribe in ${app?.brand ?? 'the app that holds your library'}, then start again from the app.`, done: true });
+    }
     let state: { state?: string; token?: string } | null;
     const unreadable = `Could not read your device’s response. ${this.appBrand ? `Open ${this.appBrand}` : 'Check the device that holds your library'} and start again.`;
     try { state = JSON.parse(polled.body); } catch { state = null; }
@@ -1699,7 +1718,7 @@ poll();
     if (this.universal && this.limited(`grant:${session.grant}`, TUNNEL_PER_MINUTE)) return error(429, 'rate_limited', 'Too many requests; wait a minute.');
     const body = await request.text();
     if (body.length > MAX_BODY) return error(413, 'payload_too_large', 'Request too large.');
-    if (await this.chatPaywalled(grant.tunnel ?? tunnel)) return error(402, 'tunnel_required', 'This library needs Taupe Tunnel for chat apps.');
+    if (await this.chatPaywalled(grant.tunnel ?? tunnel)) return error(402, 'tunnel_required', subscriptionNeeded(this.universal ? this.app : appGateway(await this.appName())));
     if (!(await this.chatAvailable(grant.tunnel ?? tunnel))) {
       return error(503, 'device_offline', this.appBrand
         ? `The device holding this library is not connected. Open ${this.appBrand} on a Mac, iPhone or iPad.`
@@ -1804,7 +1823,7 @@ poll();
     if (!internal && await this.paywalled()) {
       // Plain gateway routes are for subscribers; the free web view uses the sealed channel.
       if (path !== '/sealed' || await this.freeSealedSpent()) {
-        return error(402, 'tunnel_required', 'This library needs Taupe Tunnel for agents. Reading it on the web stays free, within a daily allowance.');
+        return error(402, 'tunnel_required', `${subscriptionNeeded(appGateway(await this.ctx.storage.get<string>('app')), 'agents')} Reading it on the web stays free, within a daily allowance.`);
       }
     }
     let socket = this.route();
@@ -2074,6 +2093,32 @@ const TAUPE_TOOLS: Record<string, ToolAnnotations> = Object.fromEntries([
 export interface AppGatewayConfig {
   key: string; brand: string; relayName: string; codeSteps: string; removeWhere: string; devices: string; scopes: string[];
   resourceName: string; tools: Record<string, ToolAnnotations> | null; instructions: string; paid: boolean;
+  /// What the subscription is called, where to buy it, and the App Store purchases that grant it.
+  /// Only Taupe's are built in; the operator names the others in `APP_PURCHASES` once they exist.
+  subscription: string; subscribeSteps: string; bundleId: string | null; products: string[];
+}
+export interface PurchaseRules { app: AppGatewayConfig; bundleId: string; products: string[] }
+/// The purchases that grant an app's subscription: built in for Taupe, from `APP_PURCHASES`
+/// (JSON, `{"sepia":{"bundleId":"…","products":["prefix."]}}`) for the rest.
+export function purchaseRules(settings: Record<string, unknown>, key: unknown): PurchaseRules | null {
+  const app = appGateway(key);
+  if (!app) return null;
+  let configured: unknown;
+  try {
+    const raw = settings.APP_PURCHASES;
+    configured = (typeof raw === 'string' ? JSON.parse(raw) : raw as Record<string, unknown> | undefined)?.[app.key];
+  } catch { configured = undefined; }
+  const entry = configured as { bundleId?: unknown; products?: unknown } | undefined;
+  const bundleId = typeof entry?.bundleId === 'string' ? entry.bundleId : app.bundleId;
+  const products = Array.isArray(entry?.products) ? entry.products.filter((p): p is string => typeof p === 'string' && p.length > 0) : app.products;
+  return bundleId && products.length ? { app, bundleId, products } : null;
+}
+function allPurchaseRules(settings: Record<string, unknown>): PurchaseRules[] {
+  return Object.keys(APP_GATEWAYS).map(key => purchaseRules(settings, key)).filter((rules): rules is PurchaseRules => rules !== null);
+}
+/// What a library without its app's subscription is told.
+export function subscriptionNeeded(app: AppGatewayConfig | null, what = 'chat apps'): string {
+  return `This library needs ${app?.subscription ?? 'a subscription'} for ${what}.`;
 }
 const appInstructions = (brand: string, what: string) =>
   `${brand} is a private ${what} on the person’s devices. Device permissions govern tools and results; never infer hidden content. ` +
@@ -2241,17 +2286,23 @@ export class Gateway extends Tunnel {
   }
 }
 
-/// The apps with their own gateway. Only Taupe is paid (Taupe Tunnel) and only Taupe's tools are
-/// narrowed here; the other apps' devices list just the tools a pairing may use.
+/// The apps with their own gateway. Chat-app access is paid in every app (Mike, 5 December 2026:
+/// "Need paid to access any of our hosted services"); only Taupe's tools are narrowed here, the
+/// other apps' devices list just the tools a pairing may use.
 export const APP_GATEWAYS: Record<string, AppGatewayConfig> = {
   taupe: { key: 'taupe', brand: 'Taupe', relayName: 'Taupe Tunnel', codeSteps: TAUPE_CODE_STEPS, removeWhere: 'Agents', devices: 'Mac, iPhone or iPad',
-    scopes: ['library.read', 'library.text'], resourceName: 'Taupe podcast library', tools: TAUPE_TOOLS, instructions: TAUPE_INSTRUCTIONS, paid: true },
+    scopes: ['library.read', 'library.text'], resourceName: 'Taupe podcast library', tools: TAUPE_TOOLS, instructions: TAUPE_INSTRUCTIONS, paid: true,
+    subscription: 'Taupe Tunnel', subscribeSteps: 'In Taupe, open <b>Settings</b> → <b>Agents</b> → <b>Taupe Tunnel</b> to subscribe',
+    bundleId: TAUPE_BUNDLE_ID, products: [TUNNEL_PRODUCT_PREFIX] },
   sepia: { key: 'sepia', brand: 'Sepia', relayName: 'Ligature', codeSteps: chatAppsSteps('Sepia'), removeWhere: 'Settings › Access', devices: 'iPhone',
-    scopes: ['library.read', 'library.propose'], resourceName: 'Sepia library', tools: null, instructions: appInstructions('Sepia', 'book library and reading journal'), paid: false },
+    scopes: ['library.read', 'library.propose'], resourceName: 'Sepia library', tools: null, instructions: appInstructions('Sepia', 'book library and reading journal'), paid: true,
+    subscription: 'a Sepia subscription', subscribeSteps: 'In Sepia, open <b>Settings</b> → <b>Access</b> to subscribe', bundleId: null, products: [] },
   tawny: { key: 'tawny', brand: 'Tawny', relayName: 'Ligature', codeSteps: chatAppsSteps('Tawny'), removeWhere: 'Settings › Access', devices: 'iPhone',
-    scopes: ['library.read', 'library.propose'], resourceName: 'Tawny library', tools: null, instructions: appInstructions('Tawny', 'read-later library'), paid: false },
+    scopes: ['library.read', 'library.propose'], resourceName: 'Tawny library', tools: null, instructions: appInstructions('Tawny', 'read-later library'), paid: true,
+    subscription: 'a Tawny subscription', subscribeSteps: 'In Tawny, open <b>Settings</b> → <b>Access</b> to subscribe', bundleId: null, products: [] },
   fawn: { key: 'fawn', brand: 'Fawn', relayName: 'Ligature', codeSteps: chatAppsSteps('Fawn'), removeWhere: 'Settings › Access', devices: 'iPhone',
-    scopes: ['library.read', 'library.propose'], resourceName: 'Fawn library', tools: null, instructions: appInstructions('Fawn', 'notes workspace'), paid: false },
+    scopes: ['library.read', 'library.propose'], resourceName: 'Fawn library', tools: null, instructions: appInstructions('Fawn', 'notes workspace'), paid: true,
+    subscription: 'a Fawn subscription', subscribeSteps: 'In Fawn, open <b>Settings</b> → <b>Access</b> to subscribe', bundleId: null, products: [] },
 };
 export function appGateway(key: unknown): AppGatewayConfig | null {
   return typeof key === 'string' && Object.hasOwn(APP_GATEWAYS, key) ? APP_GATEWAYS[key] : null;

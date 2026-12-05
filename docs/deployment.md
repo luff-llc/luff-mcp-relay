@@ -75,7 +75,11 @@ which the device has already narrowed to what the pairing may use. Taupe's gatew
 keeps its own Durable Object class (`TaupeGateway`); the others are named objects
 (`app:<key>`) in `GATEWAY`, so adding one needs no migration.
 
-Only Taupe is paid. With `TUNNEL_PAYWALL = "on"`, a Taupe library
+Chat-app access is paid in every app. With `TUNNEL_PAYWALL = "on"`, a library of any
+of these apps needs its app's subscription; Taupe's purchases (Taupe Tunnel) are built in,
+and the operator names the others in `APP_PURCHASES` (JSON:
+`{"sepia":{"bundleId":"…","products":["product.prefix."]}}`) once they exist in App Store
+Connect. Until then those libraries get a subscription page with the paywall on. For Taupe: With `TUNNEL_PAYWALL = "on"`, a Taupe library
 needs a current Taupe Tunnel subscription for chat apps and agents: the device
 sends its App Store signed transaction, the relay checks Apple's chain itself and
 keeps only the product, expiry and transaction identity. App Store Server

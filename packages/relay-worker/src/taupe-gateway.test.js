@@ -428,8 +428,8 @@ async function sepiaAuthorization(h, code = taupeCode) {
   return { client, resource, selectorHTML, selected, selectedHTML: await selected.text() };
 }
 
-test('Sepia has its own gateway at /sepia: free, its own wording and scopes, and the device lists its own tools', async () => {
-  const h = harness({ app: 'sepia', paywall: true });
+test('Sepia has its own gateway at /sepia: its own wording and scopes, and the device lists its own tools', async () => {
+  const h = harness({ app: 'sepia' });
   await h.ready;
   const metadata = await (await h.call('/.well-known/oauth-protected-resource/sepia/mcp')).json();
   assert.equal(metadata.resource, `${origin}/sepia/mcp`);
@@ -439,7 +439,7 @@ test('Sepia has its own gateway at /sepia: free, its own wording and scopes, and
   assert.equal((await h.call('/.well-known/oauth-protected-resource/nosuchapp/mcp')).status, 404);
 
   const { client, resource, selectorHTML, selected, selectedHTML } = await sepiaAuthorization(h);
-  assert.equal(selected.status, 200, 'a paywall is Taupe Tunnel only; Sepia is free');
+  assert.equal(selected.status, 200);
   assert.match(selectorHTML, /In Sepia, open Settings › Access › Chat Apps/);
   assert.match(selectorHTML, /action="\/sepia\/oauth\/authorize"/);
   assert.match(selectedHTML, /Allow Synthetic Chat in Sepia/);
@@ -501,4 +501,28 @@ test('a library keeps the first app that named it', async () => {
   await h.ready;
   await h.libraries.get(tunnelId).tunnel.webSocketMessage(h.phone, JSON.stringify({ type: 'ready', app: 'taupe', key: b64url(rawPublicKey(privateKeyFromRaw(Buffer.alloc(32, 19)))) }));
   assert.equal(await h.libraries.get(tunnelId).tunnel.appName(), 'sepia');
+});
+
+test('Sepia is paid too: with the paywall on and no purchase, chat apps get a Sepia subscription page', async () => {
+  const h = harness({ app: 'sepia', paywall: true });
+  await h.ready;
+  const { selected, selectedHTML } = await sepiaAuthorization(h);
+  assert.equal(selected.status, 402);
+  assert.match(selectedHTML, /This library needs a Sepia subscription/);
+  assert.doesNotMatch(selectedHTML, /Taupe|Marginalia/i);
+  assert.equal(h.state.calls.includes('pairing'), false);
+});
+
+test('purchase rules: Taupe built in, other apps only once the operator names their purchases', () => {
+  assert.equal(relay.purchaseRules({}, 'taupe').bundleId, 'org.luff.taupe');
+  assert.equal(relay.purchaseRules({}, 'sepia'), null);
+  const settings = { APP_PURCHASES: JSON.stringify({ sepia: { bundleId: 'org.example.sepia', products: ['org.example.sepia.pro.'] } }) };
+  assert.deepEqual(relay.purchaseRules(settings, 'sepia').products, ['org.example.sepia.pro.']);
+  assert.equal(relay.purchaseRules({ APP_PURCHASES: '{bad' }, 'sepia'), null);
+  const payload = { bundleId: 'org.example.sepia', productId: 'org.example.sepia.pro.yearly', expiresDate: Date.now() + 60_000,
+    originalTransactionId: 'o1', transactionId: 't1', purchaseDate: Date.now(), environment: 'Sandbox' };
+  const rules = relay.purchaseRules(settings, 'sepia');
+  const granted = relay.tunnelEntitlement(payload, Date.now(), undefined, { ...rules, subscription: rules.app.subscription });
+  assert.equal(granted.product, 'org.example.sepia.pro.yearly');
+  assert.match(relay.tunnelEntitlement(payload).reason, /another app/);
 });

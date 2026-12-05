@@ -2,6 +2,9 @@
 
 ## Unreleased developer preview
 
+- Every app gateway is paid: with the paywall on, Sepia, Tawny and Fawn libraries need their
+  app's subscription too. Their App Store purchases come from `APP_PURCHASES`; App Store
+  notifications are accepted for any app named there.
 - One gateway per app at `/<app>/mcp` for Taupe, Sepia, Tawny and Fawn, from one table: each
   app's name, code steps, scopes and metadata. Only Taupe is paid and only Taupe's tools are
   narrowed by the relay; the other apps' gateways (and the root) pass Colophon's
