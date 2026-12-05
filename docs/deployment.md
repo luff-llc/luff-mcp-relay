@@ -54,7 +54,35 @@ content the operator processes. Review consent, model and limits before adding a
 
 Apple wake needs your own `APNS_TEAM_ID`, `APNS_TOPIC`, `APNS_KEY_ID` and
 `APNS_KEY_P8`. Store key material with `wrangler secret put`, never source files.
-No Apple production identity is supplied. Optional Directory verification uses
+No Apple production identity is supplied. One relay can wake several apps: list
+their bundle IDs in `APNS_TOPICS` (comma-separated; `APNS_TOPIC` is the default for
+a device that names none). A device that names a topic listed in
+`APNS_SCOPED_TOPICS` is woken only with that environment's own key pair
+(`APNS_PRODUCTION_KEY_ID`/`_P8` or `APNS_SANDBOX_KEY_ID`/`_P8`).
+
+### App gateways and Taupe Tunnel
+
+Each LUFF app has its own OAuth gateway at `/<app>/mcp`: `taupe`, `sepia`, `tawny`
+and `fawn` (`APP_GATEWAYS` in the source). Each has its own metadata
+(`/.well-known/oauth-protected-resource/<app>/mcp`), the app's name and its steps
+for showing a pairing code on the sign-in pages, and the scopes a pairing asks for.
+A library becomes an app's library once one of its devices names the app in
+`ready` (the first app to do so keeps it), and then answers only on that app's
+gateway; the root `/mcp` serves libraries that name no app. Taupe's gateway passes
+only Taupe's read-only podcast tools. The others ask for `library.read` and
+`library.propose` and pass the Colophon tools (`reading.books__setPlan`: dotted namespace, `__`, tool) the device lists,
+which the device has already narrowed to what the pairing may use. Taupe's gateway
+keeps its own Durable Object class (`TaupeGateway`); the others are named objects
+(`app:<key>`) in `GATEWAY`, so adding one needs no migration.
+
+Only Taupe is paid. With `TUNNEL_PAYWALL = "on"`, a Taupe library
+needs a current Taupe Tunnel subscription for chat apps and agents: the device
+sends its App Store signed transaction, the relay checks Apple's chain itself and
+keeps only the product, expiry and transaction identity. App Store Server
+Notifications (Version 2) go to `/v1/appstore/notifications`.
+`APPSTORE_ENVIRONMENTS` lists the accepted App Store environments (default
+`Production,Sandbox`). These need the `TAUPE_GATEWAY` and `ENTITLEMENT_INDEX`
+bindings and migration `v4`. Without `TUNNEL_PAYWALL` nothing is charged. Optional Directory verification uses
 the `OPENAI_APPS_CHALLENGE` secret; it is unrelated to OAuth.
 
 ## The door (staging only)
