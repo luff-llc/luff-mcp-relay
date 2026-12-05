@@ -27,6 +27,7 @@ function fixture(sockets = []) {
     storage: {
       get: async () => undefined,
       put: async (...args) => { writes.push(args); },
+      list: async () => new Map(),
     },
   };
   return { tunnel: new Tunnel(ctx, { RELAY_ORIGIN: 'https://relay.example' }), writes, heartbeat };
@@ -535,7 +536,7 @@ test('the wake-up check in Settings pushes only to the device that asked, and sa
   const { tunnel } = library([phone]);
   phone.tunnel = tunnel;
   await tunnel.webSocketMessage(phone, '{"type":"push-test"}');
-  assert.match(phone.sent.at(-1).reason, /not set up/);
+  assert.match(phone.sent.at(-1).reason, /no push token/);
 });
 
 // The universal front door runs the production Gateway, Tunnel and sealed crypto.
@@ -1300,7 +1301,7 @@ test('racing one selector cannot spend a second pairing code', async () => {
 });
 
 test('APNs requires an explicit operator topic before any provider request', async () => {
-  const status = await relay.sendBackgroundPush({ APNS_KEY_P8: 'fixture', APNS_KEY_ID: 'fixture', APNS_TEAM_ID: 'DEMO123456' },
-    { token: 'ab'.repeat(32), environment: 'development' }, async () => { throw new Error('No provider call allowed'); });
-  assert.equal(status, 0);
+  await assert.rejects(relay.sendBackgroundPush({ APNS_KEY_P8: 'fixture', APNS_KEY_ID: 'fixture', APNS_TEAM_ID: 'DEMO123456' },
+    { token: 'ab'.repeat(32), environment: 'development' }, async () => { throw new Error('No provider call allowed'); }),
+    { message: 'APNs credentials unavailable for push environment' });
 });
