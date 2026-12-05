@@ -1153,13 +1153,13 @@ test('the relay has a front door that explains itself and offers a similar servi
   assert.match(html, /href="\/marginalia"/);
 });
 
-test('the existing connection guide covers both pairing examples', async () => {
+test('the connection guide names the colophon CLI and no app', async () => {
   const response = await relay.default.fetch(new Request(`${origin}/marginalia`), { RELAY_ORIGIN: origin });
   assert.equal(response.status, 200);
   const html = await response.text();
   assert.match(html, /<p class="brand"><b>Ligature<\/b><\/p>/);
-  assert.match(html, /<code>colophon mcp-code<\/code>.*<b>Agents<\/b> → <b>Connect an agent<\/b>/);
-  assert.match(html, /npx marginalia-connect pair CODE/);
+  assert.match(html, /<code>colophon mcp-code<\/code>/);
+  assert.doesNotMatch(html, /Marginalia|marginalia-connect/);
   assert.match(html, /Connect an agent/);
   assert.doesNotMatch(html, /Advanced/);
 });
@@ -1179,7 +1179,8 @@ test('chat sign-in shows where it stands: enter the code, then approve on your d
   assert.match(chosen.html, /Back to Synthetic chat/);
   assert.match(chosen.html, /<p class="brand"><b>Ligature<\/b><\/p>/);
   assert.match(chosen.html, /Approve on your device/);
-  assert.match(chosen.html, /On the device that runs your library, get a new code \(for the colophon CLI: <code>colophon mcp-code<\/code>\).*<b>Agents<\/b> → <b>Connect an agent<\/b>/);
+  assert.match(chosen.html, /On the device that runs your library, get a new code \(for the colophon CLI: <code>colophon mcp-code<\/code>\)\. Enter the six-character code\./);
+  assert.doesNotMatch(chosen.html, /Marginalia/);
 });
 
 // MARK: Pairing codes
