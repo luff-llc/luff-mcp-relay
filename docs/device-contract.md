@@ -10,6 +10,8 @@ upstream adapter bundled. The synthetic demo is not a production device server.
    `X-Marginalia-Platform` (`macOS`, `iOS` etc.). The relay keeps a secret hash.
 3. Send `{"type":"ready","key":"<base64url X25519 public key>"}`. Heartbeats
    are `{"type":"ping"}` / `{"type":"pong"}`. See source for pairing-code messages.
+   A Taupe device adds `"app":"taupe"` to `ready`; the library is then Taupe's for good
+   and answers chat apps only at `/taupe/mcp`.
 4. Receive `{id, method, path, headers, body}` envelopes. `body` is base64 bytes.
    Reply with matching `id`, HTTP `status`, `contentType` and base64 `body`.
 5. `/sealed` uses X25519 and HKDF-SHA256, salt `ephemeralPublic || devicePublic`,
@@ -38,6 +40,15 @@ initialize/ping/initialized/list/call. `collect_link` is excluded until the devi
 enforces URL-fetch SSRF protection. A different product must review this allowlist,
 annotations, scopes, initialization instructions and consent pages together.
 Per-tunnel/device surfaces have different policy and still require device checks.
+
+## Other device messages
+
+| Device sends | Relay answers | Notes |
+| --- | --- | --- |
+| `{"type":"push-token","token":"<hex>","environment":"production"\|"development","topic":"<bundle ID>"}` | nothing | `topic` is kept only when the operator lists it in `APNS_TOPICS`; otherwise `APNS_TOPIC` applies. |
+| `{"type":"push-test"}` | `{"type":"push-test","sent":true}` or `{"type":"push-test","reason":…}` | A silent push to this device only. |
+| `{"type":"usage"}` | `{"type":"usage",…,"wake":true\|false}` | `wake` says whether this device can be woken. |
+| `{"type":"entitlement","jws":"<App Store signed transaction>","renewalJWS":"<optional signed renewal>"}` | `{"type":"entitlement","active":true,"product":…,"expires":<ms>}` or `{"active":false,"reason":…}` | Taupe Tunnel. Only App Store proofs are verified; a Google Play proof gets no answer today. |
 
 Queued writes need durable device command-ID deduplication, including across
 restarts. Lost replies do not prove execution failed.

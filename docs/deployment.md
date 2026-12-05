@@ -54,7 +54,25 @@ content the operator processes. Review consent, model and limits before adding a
 
 Apple wake needs your own `APNS_TEAM_ID`, `APNS_TOPIC`, `APNS_KEY_ID` and
 `APNS_KEY_P8`. Store key material with `wrangler secret put`, never source files.
-No Apple production identity is supplied. Optional Directory verification uses
+No Apple production identity is supplied. One relay can wake several apps: list
+their bundle IDs in `APNS_TOPICS` (comma-separated; `APNS_TOPIC` is the default for
+a device that names none). A device that names a topic listed in
+`APNS_SCOPED_TOPICS` is woken only with that environment's own key pair
+(`APNS_PRODUCTION_KEY_ID`/`_P8` or `APNS_SANDBOX_KEY_ID`/`_P8`).
+
+### Taupe's gateway and Taupe Tunnel
+
+Taupe (bundle `org.luff.taupe`) uses this relay through its own OAuth gateway at
+`/taupe/mcp`, with Taupe's read-only podcast tools and Taupe's wording on the
+sign-in pages. A library becomes a Taupe library once a Taupe device says so, and
+then answers only on that gateway. With `TUNNEL_PAYWALL = "on"`, a Taupe library
+needs a current Taupe Tunnel subscription for chat apps and agents: the device
+sends its App Store signed transaction, the relay checks Apple's chain itself and
+keeps only the product, expiry and transaction identity. App Store Server
+Notifications (Version 2) go to `/v1/appstore/notifications`.
+`APPSTORE_ENVIRONMENTS` lists the accepted App Store environments (default
+`Production,Sandbox`). These need the `TAUPE_GATEWAY` and `ENTITLEMENT_INDEX`
+bindings and migration `v4`. Without `TUNNEL_PAYWALL` nothing is charged. Optional Directory verification uses
 the `OPENAI_APPS_CHALLENGE` secret; it is unrelated to OAuth.
 
 ## The door (staging only)
