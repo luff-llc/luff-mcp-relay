@@ -88,6 +88,7 @@ function harness({ paywall = false, app = 'taupe' } = {}) {
       const message = JSON.parse(body);
       state.mcp.push({ headers, message });
       if (state.revoked) reply = { status: 401, body: JSON.stringify({ error: { code: 'unauthorized' } }) };
+      else if (message.method === 'tools/list' && state.tools) reply = { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { tools: state.tools } }) };
       else if (message.method === 'tools/list') reply = { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: message.id,
         result: { tools: [
           { name: 'library__status', title: 'Library status', description: 'Check library status.', inputSchema: { type: 'object' } },
@@ -133,16 +134,19 @@ function harness({ paywall = false, app = 'taupe' } = {}) {
   const env = {
     TUNNELS: { idFromName: name => name, get: name => libraries.get(name)?.tunnel },
     CODES: codeNamespace,
-    GATEWAY: { idFromName: name => name, get: () => gateway },
+    // The root gateway is `universal-mcp`; each other app's gateway is its own object, as in the Worker.
+    GATEWAY: { idFromName: name => name, get: name => name === 'universal-mcp' ? gateway : appGateways.get(name)
+      ?? appGateways.set(name, new relay.Gateway({ getWebSockets: () => [], setWebSocketAutoResponse: () => {}, storage: storage().api }, env)).get(name) },
     TAUPE_GATEWAY: { idFromName: name => name, get: () => taupeGateway },
   };
+  const appGateways = new Map();
   const gateway = new relay.Gateway({ getWebSockets: () => [], setWebSocketAutoResponse: () => {}, storage: gatewayStore.api }, env);
   const TaupeGateway = relay.TaupeGateway;
   const taupeGateway = new TaupeGateway({ getWebSockets: () => [], setWebSocketAutoResponse: () => {}, storage: taupeGatewayStore.api }, env);
   const call = (path, init) => relay.default.fetch(new Request(origin + path, init), env);
   const mcp = (token, method, params) => ({ method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, ...(params ? { params } : {}) }) });
-  return { call, env, gateway, taupeGateway, store: taupeGatewayStore.values, marginaliaStore: gatewayStore.values, codes, libraries, state, phone, ready, mcp };
+  return { call, env, gateway, appGateways, taupeGateway, store: taupeGatewayStore.values, marginaliaStore: gatewayStore.values, codes, libraries, state, phone, ready, mcp };
 }
 
 function authorizeQuery(clientId, resource = taupeResource) {
@@ -409,4 +413,91 @@ test('Taupe offline authorization errors keep Taupe branding and retry the origi
   assert.doesNotMatch(offlineHTML, /Marginalia/i);
   const retry = /<a href="([^"]+)">Try again<\/a>/.exec(offlineHTML)?.[1].replaceAll('&#38;', '&');
   assert.equal(retry, authorizePath);
+});
+
+async function sepiaAuthorization(h, code = taupeCode) {
+  const client = await register(h, '/sepia/oauth/register');
+  const resource = `${origin}/sepia/mcp`;
+  const query = new URLSearchParams({ response_type: 'code', client_id: client.client_id, redirect_uri: callback,
+    code_challenge: challenge, code_challenge_method: 'S256', resource, scope: 'library', state: 'sepia-state' });
+  const selectorHTML = await (await h.call(`/sepia/oauth/authorize?${query}`)).text();
+  const nonce = /name="request" value="([^"]+)"/.exec(selectorHTML)?.[1];
+  assert.ok(nonce);
+  const selected = await h.call('/sepia/oauth/authorize', { method: 'POST', headers: { origin, 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ request: nonce, connector: code }).toString() });
+  return { client, resource, selectorHTML, selected, selectedHTML: await selected.text() };
+}
+
+test('Sepia has its own gateway at /sepia: free, its own wording and scopes, and the device lists its own tools', async () => {
+  const h = harness({ app: 'sepia', paywall: true });
+  await h.ready;
+  const metadata = await (await h.call('/.well-known/oauth-protected-resource/sepia/mcp')).json();
+  assert.equal(metadata.resource, `${origin}/sepia/mcp`);
+  assert.equal(metadata.resource_name, 'Sepia library');
+  assert.deepEqual(await (await h.call('/sepia/.well-known/oauth-protected-resource')).json(), metadata);
+  assert.equal((await (await h.call('/.well-known/oauth-authorization-server/sepia')).json()).issuer, `${origin}/sepia`);
+  assert.equal((await h.call('/.well-known/oauth-protected-resource/nosuchapp/mcp')).status, 404);
+
+  const { client, resource, selectorHTML, selected, selectedHTML } = await sepiaAuthorization(h);
+  assert.equal(selected.status, 200, 'a paywall is Taupe Tunnel only; Sepia is free');
+  assert.match(selectorHTML, /In Sepia, open Settings › Chat Apps/);
+  assert.match(selectorHTML, /action="\/sepia\/oauth\/authorize"/);
+  assert.match(selectedHTML, /Allow Synthetic Chat in Sepia/);
+  assert.doesNotMatch(selectorHTML + selectedHTML, /Taupe|Marginalia/i);
+  assert.deepEqual(h.state.pairing.scopes, ['library.read', 'library.propose']);
+  assert.match(h.state.pairing.client, /Ligature/);
+
+  const requestId = /request=([^"&]+)/.exec(selectedHTML)?.[1];
+  h.state.approved = true;
+  const approved = await (await h.call(`/sepia/oauth/authorize/status?request=${requestId}`)).json();
+  const redirect = new URL(approved.redirect);
+  assert.equal(redirect.searchParams.get('iss'), `${origin}/sepia`);
+  const tokens = await (await h.call('/sepia/oauth/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'authorization_code', code: redirect.searchParams.get('code'), client_id: client.client_id,
+      redirect_uri: callback, code_verifier: verifier, resource }).toString() })).json();
+  assert.ok(tokens.access_token);
+  assert.equal(h.appGateways.has('app:sepia'), true, 'Sepia state lives in its own gateway object');
+  assert.equal(h.store.size, 0, 'nothing is written to Taupe’s gateway');
+
+  h.state.tools = [{ name: 'reading_books__read', title: 'Read books', inputSchema: { type: 'object' } },
+    { name: 'reading_books__propose', inputSchema: { type: 'object' } }, { name: 'collect_link' }, { name: 'delete_item' }];
+  const listed = await (await h.call('/sepia/mcp', h.mcp(tokens.access_token, 'tools/list'))).json();
+  const names = listed.result.tools.map(tool => tool.name);
+  assert.deepEqual(names, ['reading_books__read', 'reading_books__propose']);
+  const initialize = await (await h.call('/sepia/mcp', h.mcp(tokens.access_token, 'initialize'))).json();
+  assert.match(initialize.result.instructions, /Sepia is a private book library/);
+  const refused = await (await h.call('/sepia/mcp', h.mcp(tokens.access_token, 'tools/call', { name: 'delete_item' }))).json();
+  assert.equal(refused.error.code, -32601);
+  // A Sepia token is Sepia's: Taupe's gateway and the root gateway do not know it.
+  assert.equal((await h.call('/taupe/mcp', h.mcp(tokens.access_token, 'tools/list'))).status, 401);
+  assert.equal((await h.call('/mcp', h.mcp(tokens.access_token, 'tools/list'))).status, 401);
+});
+
+test('an app gateway refuses another app’s library after spending its code, and a caller cannot name the app', async () => {
+  const h = harness({ app: 'taupe' });
+  await h.ready;
+  const { selected, selectedHTML } = await sepiaAuthorization(h);
+  assert.equal(selected.status, 400);
+  assert.match(selectedHTML, /That code is for another app/);
+  assert.equal(h.codes.has(taupeCode), false);
+  assert.equal(h.state.calls.includes('pairing'), false);
+
+  const tawny = harness({ app: 'tawny' });
+  await tawny.ready;
+  const client = await register(tawny, '/oauth/register');
+  const query = new URLSearchParams({ response_type: 'code', client_id: client.client_id, redirect_uri: callback,
+    code_challenge: challenge, code_challenge_method: 'S256', resource: marginaliaResource, scope: 'library', state: 's' });
+  // The app header comes from the path only; a caller's own header is replaced.
+  const page = await tawny.call(`/oauth/authorize?${query}`, { headers: { 'x-ligature-app': 'tawny' } });
+  const nonce = /name="request" value="([^"]+)"/.exec(await page.text())?.[1];
+  const refused = await tawny.call('/oauth/authorize', { method: 'POST', headers: { origin, 'x-ligature-app': 'tawny', 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ request: nonce, connector: marginaliaCode }).toString() });
+  assert.equal(refused.status, 400, 'the root gateway refuses a Tawny library');
+});
+
+test('a library keeps the first app that named it', async () => {
+  const h = harness({ app: 'sepia' });
+  await h.ready;
+  await h.libraries.get(tunnelId).tunnel.webSocketMessage(h.phone, JSON.stringify({ type: 'ready', app: 'taupe', key: b64url(rawPublicKey(privateKeyFromRaw(Buffer.alloc(32, 19)))) }));
+  assert.equal(await h.libraries.get(tunnelId).tunnel.appName(), 'sepia');
 });

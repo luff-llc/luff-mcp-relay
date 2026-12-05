@@ -2,6 +2,11 @@
 
 ## Unreleased developer preview
 
+- One gateway per app at `/<app>/mcp` for Taupe, Sepia, Tawny and Fawn, from one table: each
+  app's name, code steps, scopes and metadata. Only Taupe is paid and only Taupe's tools are
+  narrowed by the relay; the other apps' gateways (and the root) pass Colophon's
+  `namespace__tool` tools, which the device narrows per pairing. The app on a forwarded request
+  comes from the path only.
 - One relay: merged the work Marginalia's copy gained after the extraction (Oct 25 to 26,
   through Marginalia `213a87fb`): Taupe's gateway at `/taupe`, Taupe Tunnel's App Store
   entitlement check with App Store Server Notifications, wake-ups under each app's own

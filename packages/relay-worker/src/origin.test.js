@@ -34,7 +34,7 @@ function context() {
   return { storage, getWebSockets: () => [], setWebSocketAutoResponse() {} };
 }
 
-function harness(app = 'marginalia') {
+function harness(app = null) {
   const env = { RELAY_ORIGIN: origin };
   const tunnel = new relay.Tunnel(context(), env);
   const gateway = new relay.Gateway(context(), env);
@@ -99,7 +99,7 @@ test('edge and Durable Object bearer challenges advertise staging metadata for e
 
 for (const base of ['', '/taupe']) {
   test(`staging ${base || 'root'} OAuth enforces selector origin and resource, then returns staging issuer`, async () => {
-    const h = harness(base ? 'taupe' : 'marginalia');
+    const h = harness(base ? 'taupe' : null);
     const registration = await h.call(base + '/oauth/register', { method: 'POST',
       body: JSON.stringify({ client_name: 'Synthetic Chat', redirect_uris: [callback] }) });
     assert.equal(registration.status, 201);
