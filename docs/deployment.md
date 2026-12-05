@@ -70,7 +70,7 @@ A library becomes an app's library once one of its devices names the app in
 `ready` (the first app to do so keeps it), and then answers only on that app's
 gateway; the root `/mcp` serves libraries that name no app. Taupe's gateway passes
 only Taupe's read-only podcast tools. The others ask for `library.read` and
-`library.propose` and pass the Colophon tools (`namespace__tool`) the device lists,
+`library.propose` and pass the Colophon tools (`reading.books__setPlan`: dotted namespace, `__`, tool) the device lists,
 which the device has already narrowed to what the pairing may use. Taupe's gateway
 keeps its own Durable Object class (`TaupeGateway`); the others are named objects
 (`app:<key>`) in `GATEWAY`, so adding one needs no migration.

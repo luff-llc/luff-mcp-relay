@@ -440,7 +440,7 @@ test('Sepia has its own gateway at /sepia: free, its own wording and scopes, and
 
   const { client, resource, selectorHTML, selected, selectedHTML } = await sepiaAuthorization(h);
   assert.equal(selected.status, 200, 'a paywall is Taupe Tunnel only; Sepia is free');
-  assert.match(selectorHTML, /In Sepia, open Settings › Chat Apps/);
+  assert.match(selectorHTML, /In Sepia, open Settings › Access › Chat Apps/);
   assert.match(selectorHTML, /action="\/sepia\/oauth\/authorize"/);
   assert.match(selectedHTML, /Allow Synthetic Chat in Sepia/);
   assert.doesNotMatch(selectorHTML + selectedHTML, /Taupe|Marginalia/i);
@@ -459,11 +459,12 @@ test('Sepia has its own gateway at /sepia: free, its own wording and scopes, and
   assert.equal(h.appGateways.has('app:sepia'), true, 'Sepia state lives in its own gateway object');
   assert.equal(h.store.size, 0, 'nothing is written to Taupe’s gateway');
 
-  h.state.tools = [{ name: 'reading_books__read', title: 'Read books', inputSchema: { type: 'object' } },
-    { name: 'reading_books__propose', inputSchema: { type: 'object' } }, { name: 'collect_link' }, { name: 'delete_item' }];
+  h.state.tools = [{ name: 'reading.books__list', title: 'List books', inputSchema: { type: 'object' } },
+    { name: 'reading.books__setPlan', inputSchema: { type: 'object' } }, { name: 'library__status', inputSchema: { type: 'object' } },
+    { name: 'collect_link' }, { name: 'delete_item' }, { name: 'Reading.books__x' }, { name: 'reading..books__x' }];
   const listed = await (await h.call('/sepia/mcp', h.mcp(tokens.access_token, 'tools/list'))).json();
   const names = listed.result.tools.map(tool => tool.name);
-  assert.deepEqual(names, ['reading_books__read', 'reading_books__propose']);
+  assert.deepEqual(names, ['reading.books__list', 'reading.books__setPlan', 'library__status']);
   const initialize = await (await h.call('/sepia/mcp', h.mcp(tokens.access_token, 'initialize'))).json();
   assert.match(initialize.result.instructions, /Sepia is a private book library/);
   const refused = await (await h.call('/sepia/mcp', h.mcp(tokens.access_token, 'tools/call', { name: 'delete_item' }))).json();
