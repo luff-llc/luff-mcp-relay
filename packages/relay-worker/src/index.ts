@@ -189,7 +189,7 @@ export function authorizationServerMetadata(origin: string, tunnel?: string) {
 export function protectedResourceMetadata(origin: string, tunnel?: string) {
   return {
     resource: tunnel ? `${origin}/t/${tunnel}/mcp` : `${origin}/mcp`, authorization_servers: [tunnel ? `${origin}/t/${tunnel}` : origin],
-    bearer_methods_supported: ['header'], scopes_supported: ['library'], resource_name: 'Marginalia library',
+    bearer_methods_supported: ['header'], scopes_supported: ['library'], resource_name: 'Your library',
   };
 }
 
@@ -229,7 +229,6 @@ export async function sealRequest(devicePublicKey: Uint8Array, inner: Record<str
 const CONTACT = 'https://luff.works/contact?topic=relay';
 const MARGINALIA_HOME = 'https://luff.works/software/marginalia';
 const GET_CODE = 'On the device that runs your library, get a new code (for the colophon CLI: <code>colophon mcp-code</code>).';
-const MARGINALIA_CHAT_CODE = 'If you use Marginalia, open <b>Agents</b> → <b>Connect an agent</b> → <b>A chat app</b>.';
 
 /// Every mention of Marginalia in running text links to its home on luff.works, in a new tab so a
 /// chat app's sign-in isn't lost. Titles, links, code, buttons and scripts are left alone.
@@ -314,7 +313,7 @@ export function relayHomePage(): Response {
 </ol>
 <h2>When your device is offline</h2>
 <p>The device that holds your library needs to be connected to answer requests.</p>
-<div class="card"><p>ChatGPT, Claude and other chat apps use a connection the relay can read. You can revoke access on the device that holds your library.</p></div>
+<div class="card"><p>ChatGPT, Claude and other chat apps use a connection the relay can read. You can remove its access on the device that holds your library.</p></div>
 <p><a href="/marginalia">How to connect</a></p>`);
 }
 
@@ -322,13 +321,12 @@ export function relayHomePage(): Response {
 export function marginaliaRelayPage(origin: string): Response {
   return htmlPage('Connect to your library', `<h1>Connect an agent to your library</h1>
 <ol class="steps">
-<li>${GET_CODE} ${MARGINALIA_CHAT_CODE}</li>
+<li>${GET_CODE}</li>
 <li>In your chat app, add <code>${escapeHTML(origin)}/mcp</code> and enter the pairing code.</li>
 <li>Compare the verification code with the one on the device that holds your library. Approve the connection there if the codes match.</li>
 </ol>
 <div class="card"><p>The pairing code finds your library. Access starts when you approve the connection. Ligature can read what your chat app sends and receives.</p></div>
-<p class="note">You can revoke access on the device that holds your library.</p>
-<p class="note">For the encrypted bridge with Marginalia, choose the computer option under <b>Connect an agent</b>. Run <code>npx marginalia-connect pair CODE --name "Claude Code"</code> on that computer. <a href="https://luff.works/marginalia/privacy">Privacy</a> · <a href="https://luff.works/marginalia/support">Support</a></p>`);
+<p class="note">You can remove its access on the device that holds your library.</p>`);
 }
 
 // MARK: The door
@@ -934,12 +932,12 @@ export class Tunnel extends DurableObject<Env> {
       // A no-referrer HTML form can send Origin: null. Keep the same-origin POST
       // origin check strict while suppressing Referrer across OAuth redirects.
       return this.page('Connect your library', `${signInSteps(1, client.name)}<h1>Connect ${escapeHTML(client.name)} to your library</h1>
-<p>${GET_CODE} ${MARGINALIA_CHAT_CODE} Enter the six-character code.</p>
+<p>${GET_CODE} Enter the six-character code.</p>
 <form method="post" action="/oauth/authorize"><input type="hidden" name="request" value="${escapeHTML(nonce)}">
 <p><label for="connector">Your pairing code</label><br><input id="connector" name="connector" required autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="K7Q-2MF"></p>
 <button class="button" type="submit">Continue</button></form>
-<div class="card"><p>The code finds your library. Approve ${escapeHTML(client.name)} on the device that holds your library to grant access.</p>
-<p class="note">Ligature can read what this app sends and receives. Your library stays on your device. You can revoke access there.</p></div>`, 200, 'same-origin');
+<div class="card"><p>The code finds your library. Approve ${escapeHTML(client.name)} on the device that holds your library to give it access.</p>
+<p class="note">Ligature can read what this app sends and receives. Your library stays on your device. You can remove its access there.</p></div>`, 200, 'same-origin');
     }
     if (!(await this.chatAvailable(tunnel))) {
       return this.page('Device offline', `<h1>Your device is offline</h1><p>Connect the device that holds your library.</p><p>${retryLink}</p>`, 503);
@@ -965,7 +963,7 @@ export class Tunnel extends DurableObject<Env> {
     return this.page('Approve on your device', `${signInSteps(2, client.name)}<h1>Approve ${escapeHTML(client.name)} on your device</h1>
 <p>Compare this verification code with the one on the device that holds your library. Approve the connection there if the codes match.</p><div class="code">${escapeHTML(pairing.code)}</div>
 <p id="state" class="note waiting">Waiting for approval…</p>
-<p class="note">After approval, you’ll return to ${escapeHTML(client.name)}. Ligature can read what this app sends and receives. You can revoke access on the device that holds your library.</p>
+<p class="note">After approval, you’ll return to ${escapeHTML(client.name)}. Ligature can read what this app sends and receives. You can remove its access on the device that holds your library.</p>
 <script>
 const poll = async () => {
   try {
@@ -1036,7 +1034,7 @@ poll();
     const code = normalizeCode(typed);
     if (!code) {
       // A library address still works, for people who copied it before codes existed.
-      const checkCode = `<h1>Check your code</h1><p>${GET_CODE} ${MARGINALIA_CHAT_CODE} Enter the six-character code and try again.</p>`;
+      const checkCode = `<h1>Check your code</h1><p>${GET_CODE} Enter the six-character code and try again.</p>`;
       let connector: URL;
       try { connector = new URL(typed); } catch { return this.page('Check your code', checkCode, 400); }
       const match = /^\/t\/([a-f0-9]{32})\/mcp$/.exec(connector.pathname);
@@ -1061,7 +1059,7 @@ poll();
           if (selected.expires > Date.now() && !await storage.get<ConnectorSelection>(key)) await storage.put(key, selected);
         });
         if (spent === 'limited') return this.page('Wait a minute', '<h1>Too many tries</h1><p>Wait a minute, then go back and enter your pairing code.</p>', 429);
-        return this.page('Check your code', `<h1>That code didn’t work</h1><p>Codes last ten minutes and work once. ${GET_CODE} ${MARGINALIA_CHAT_CODE} Go back and try again.</p>`, 400);
+        return this.page('Check your code', `<h1>That code didn’t work</h1><p>Codes last ten minutes and work once. ${GET_CODE} Go back and try again.</p>`, 400);
       }
       tunnelID = spent.tunnel;
     }
@@ -1148,7 +1146,7 @@ poll();
     const session = await this.ctx.storage.get<Session>(`access:${await s256(bearer)}`);
     const grant = session && session.expires > Date.now() ? await this.ctx.storage.get<Grant>(`grant:${session.grant}`) : undefined;
     if (!session || !grant || (grant.resource ?? this.resource(tunnel)) !== this.resource(tunnel)
-      || (this.universal && !grant.tunnel) || (!this.universal && grant.tunnel && grant.tunnel !== tunnel)) return this.unauthorized(tunnel, 'The connection expired or was revoked.');
+      || (this.universal && !grant.tunnel) || (!this.universal && grant.tunnel && grant.tunnel !== tunnel)) return this.unauthorized(tunnel, 'The connection ended or its access was removed.');
     return { session, grant };
   }
 
