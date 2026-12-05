@@ -1,7 +1,9 @@
 # Device integration contract
 
-The wire names stay Marginalia-compatible. There is no native app or arbitrary
-upstream adapter bundled. The synthetic demo is not a production device server.
+The wire names stay Marginalia-compatible. There is no native app bundled. The
+synthetic demo is not a production device server. [`ligature-device`](../packages/ligature-device)
+implements this contract for one local stdio MCP server: sealed requests only, keys
+it issues itself, and pairing that waits for a decision on the device.
 
 1. Generate a high-entropy library secret and X25519 device/library key pair.
    Tunnel ID is the first 16 bytes of SHA-256(UTF-8(secret)), hex encoded.

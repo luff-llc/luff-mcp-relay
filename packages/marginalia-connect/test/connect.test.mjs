@@ -178,3 +178,23 @@ test('library addresses accept HTTPS and local HTTP, without credentials or quer
 test('pairing-code resolution rejects non-HTTP loopback origins', async () => {
   await assert.rejects(resolvePairingCode('K7Q2MF', { relay: 'ftp://localhost/' }), /HTTPS origin/);
 });
+
+test('passthrough leaves another server\'s messages alone, and a device refusal is raised', async () => {
+  const seen = [];
+  let refuse = false;
+  const relay = fakeRelay(request => {
+    if (refuse) return { status: 401, json: { error: { code: 'unauthorized', message: 'A key issued by this device is required.' } } };
+    const message = JSON.parse(request.body);
+    seen.push({ message, queued: request.queued });
+    return { json: { jsonrpc: '2.0', id: message.id, result: { isError: true, content: [{ type: 'text', text: 'no' }], _meta: { kept: true } } } };
+  });
+  const client = new SealedClient({ address, token: 'mrg_secret', fetchImpl: relay.fetchImpl, passthrough: true });
+  const message = { jsonrpc: '2.0', id: 'a', method: 'tools/call', params: { name: 'add_note', arguments: { text: 'x' }, _meta: { progressToken: 1 } } };
+  const reply = await client.mcp(message);
+  assert.deepEqual(seen[0].message, message);
+  assert.equal(seen[0].queued, false);
+  assert.equal(relay.seen[0].headers['x-marginalia-queue'], undefined);
+  assert.deepEqual(reply.result, { isError: true, content: [{ type: 'text', text: 'no' }], _meta: { kept: true } });
+  refuse = true;
+  await assert.rejects(client.mcp(message), error => error.status === 401 && error.code === 'unauthorized');
+});

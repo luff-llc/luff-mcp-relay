@@ -1,0 +1,45 @@
+{
+  "name": "ligature-device",
+  "version": "0.1.0-dev.0",
+  "description": "Device-side adapter that serves a local stdio MCP server through a Ligature relay.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/luff-llc/luff-mcp-relay.git",
+    "directory": "packages/ligature-device"
+  },
+  "bugs": {
+    "url": "https://github.com/luff-llc/luff-mcp-relay/issues"
+  },
+  "homepage": "https://github.com/luff-llc/luff-mcp-relay#readme",
+  "publishConfig": {
+    "access": "public"
+  },
+  "sideEffects": false,
+  "bin": {
+    "ligature-device": "bin/ligature-device.mjs"
+  },
+  "exports": {
+    ".": {
+      "import": "./index.mjs"
+    }
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "index.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "marginalia-connect": "0.4.0-dev.0",
+    "ws": "8.22.0"
+  }
+}
