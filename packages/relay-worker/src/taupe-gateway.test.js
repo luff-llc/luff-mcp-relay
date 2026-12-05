@@ -526,3 +526,24 @@ test('purchase rules: Taupe built in, other apps only once the operator names th
   assert.equal(granted.product, 'org.example.sepia.pro.yearly');
   assert.match(relay.tunnelEntitlement(payload).reason, /another app/);
 });
+
+test('while charging, an app path serves only the kinds this library’s purchases cover', async () => {
+  const h = harness({ app: 'sepia', paywall: true });
+  await h.ready;
+  // A Taupe purchase for this library, presented by this Sepia tunnel: podcasts only.
+  h.libraries.get(tunnelId).store.set('coverage', { podcasts: { expires: Date.now() + 60_000, product: 'org.luff.taupe.tunnel.yearly' } });
+  const { client, resource, selectedHTML } = await sepiaAuthorization(h);
+  const requestId = /request=([^"&]+)/.exec(selectedHTML)?.[1];
+  assert.ok(requestId, 'covered for one kind, so the pairing goes ahead');
+  h.state.approved = true;
+  const redirect = new URL((await (await h.call(`/sepia/oauth/authorize/status?request=${requestId}`)).json()).redirect);
+  const tokens = await (await h.call('/sepia/oauth/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'authorization_code', code: redirect.searchParams.get('code'), client_id: client.client_id,
+      redirect_uri: callback, code_verifier: verifier, resource }).toString() })).json();
+  h.state.tools = [{ name: 'library__status' }, { name: 'listening.podcasts__read' }, { name: 'reading.books__list' }, { name: 'weather__now' }];
+  const listed = await (await h.call('/sepia/mcp', h.mcp(tokens.access_token, 'tools/list'))).json();
+  assert.deepEqual(listed.result.tools.map(tool => tool.name), ['library__status', 'listening.podcasts__read']);
+  const refused = await (await h.call('/sepia/mcp', h.mcp(tokens.access_token, 'tools/call', { name: 'reading.books__list' }))).json();
+  assert.equal(refused.error.code, -32601);
+  assert.equal(h.state.mcp.some(call => call.message.params?.name === 'reading.books__list'), false);
+});

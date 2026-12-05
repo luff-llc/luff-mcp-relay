@@ -1060,3 +1060,59 @@ for (const [name, renewal] of [
   assert.equal(response.status, 400);
   assert.equal(fixture.store.get('entitlement').expires, expires);
 });
+
+// MARK: Coverage by library and kind
+
+test('the library token matches the apps’ vector', async () => {
+  assert.equal(await relay.libraryAccountToken('abc'), '74399513-46f0-12b6-8c2c-4e0119b364ee');
+});
+
+test('tool namespaces map to the kind of data a purchase covers', () => {
+  assert.equal(relay.kindOfTool('library__status'), null);
+  assert.equal(relay.kindOfTool('listening_podcasts__read'), 'podcasts');
+  assert.equal(relay.kindOfTool('listening.podcasts__read'), 'podcasts');
+  assert.equal(relay.kindOfTool('reading.books__setPlan'), 'books');
+  assert.equal(relay.kindOfTool('reading.projects__list'), 'books');
+  assert.equal(relay.kindOfTool('reading.saved__list'), 'saved');
+  assert.equal(relay.kindOfTool('notes__notes'), 'notes');
+  assert.equal(relay.kindOfTool('weather__now'), 'other');
+});
+
+test('another app’s purchase in this library covers its kind on this tunnel; a bare library ID or another library never does', async () => {
+  const token = await relay.libraryAccountToken('lib-1');
+  const { tunnel, store } = tunnelWith({ TUNNEL_PAYWALL: 'on', ...trusted }, { app: 'sepia', library: 'lib-1' });
+  assert.equal(await tunnel.paywalled(), true);
+  assert.deepEqual(await tunnel.coveredKinds(), []);
+
+  const socket = sent();
+  await tunnel.webSocketMessage(socket, JSON.stringify({ type: 'entitlement', jws: jws(purchase()) }));
+  assert.deepEqual(socket.messages.at(-1), { type: 'entitlement', active: false, reason: 'This purchase is not tied to this library.' });
+  await tunnel.webSocketMessage(socket, JSON.stringify({ type: 'entitlement', jws: jws(purchase({ appAccountToken: await relay.libraryAccountToken('lib-2') })) }));
+  assert.equal(socket.messages.at(-1).reason, 'This purchase is for another library.');
+  assert.deepEqual(await tunnel.coveredKinds(), []);
+
+  await tunnel.webSocketMessage(socket, JSON.stringify({ type: 'entitlement', jws: jws(purchase({ appAccountToken: token.toUpperCase() })) }));
+  assert.equal(socket.messages.at(-1).active, true);
+  assert.equal(socket.messages.at(-1).kind, 'podcasts');
+  assert.deepEqual(await tunnel.coveredKinds(), ['podcasts']);
+  assert.equal(await tunnel.paywalled(), false);
+  assert.equal(store.get('entitlement'), undefined, 'Sepia’s own subscription is still missing');
+
+  const other = tunnelWith({ TUNNEL_PAYWALL: 'on', ...trusted }, { app: 'tawny', library: 'lib-1' });
+  assert.deepEqual(await other.tunnel.coveredKinds(), [], 'coverage is never shared between tunnels by library ID');
+});
+
+test('Taupe’s own purchase still works without a token, and with the right one', async () => {
+  const { tunnel } = tunnelWith({ TUNNEL_PAYWALL: 'on', ...trusted }, { app: 'taupe', library: 'lib-1' });
+  const socket = sent();
+  await tunnel.webSocketMessage(socket, JSON.stringify({ type: 'entitlement', jws: jws(purchase()) }));
+  assert.equal(socket.messages.at(-1).active, true);
+  assert.deepEqual(await tunnel.coveredKinds(), ['podcasts']);
+  const wrong = tunnelWith({ TUNNEL_PAYWALL: 'on', ...trusted }, { app: 'taupe', library: 'lib-1' });
+  await wrong.tunnel.webSocketMessage(socket, JSON.stringify({ type: 'entitlement', jws: jws(purchase({ appAccountToken: await relay.libraryAccountToken('lib-2') })) }));
+  assert.equal(socket.messages.at(-1).reason, 'This purchase is for another library.');
+});
+
+test('with the paywall off every kind is open', async () => {
+  assert.equal(await tunnelWith({}, { app: 'sepia' }).tunnel.coveredKinds(), null);
+});

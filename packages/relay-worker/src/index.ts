@@ -1082,17 +1082,44 @@ export class Tunnel extends DurableObject<Env> {
   async paywalled(now = Date.now()): Promise<boolean> {
     if ((this.env as unknown as Record<string, string | undefined>).TUNNEL_PAYWALL !== 'on') return false;
     if (!appGateway(await this.ctx.storage.get<string>('app'))?.paid) return false;
-    const entitlement = await this.ctx.storage.get<Entitlement>('entitlement');
-    return !(entitlement && entitlement.expires > now);
+    const kinds = await this.coveredKinds(now);
+    return kinds !== null && kinds.length === 0;
+  }
+
+  /// The kinds of data this library's own purchases cover now, or null when the relay isn't
+  /// charging (every kind is open). Each tunnel presents its own proofs.
+  async coveredKinds(now = Date.now()): Promise<string[] | null> {
+    if ((this.env as unknown as Record<string, string | undefined>).TUNNEL_PAYWALL !== 'on') return null;
+    const app = appGateway(await this.ctx.storage.get<string>('app'));
+    if (!app?.paid) return null;
+    const kinds = new Set<string>();
+    const own = await this.ctx.storage.get<Entitlement>('entitlement');
+    if (own && own.expires > now) kinds.add(APP_KINDS[app.key]);
+    const coverage = (await this.ctx.storage.get<Record<string, { expires: number }>>('coverage')) ?? {};
+    for (const [kind, value] of Object.entries(coverage)) if (value.expires > now) kinds.add(kind);
+    return [...kinds];
   }
 
   private async receiveEntitlement(socket: WebSocket, jws: string, renewalJWS?: string): Promise<void> {
-    const rules = purchaseRules(this.env as unknown as Record<string, unknown>, await this.ctx.storage.get<string>('app'));
-    if (!rules) {
-      socket.send(JSON.stringify({ type: 'entitlement', active: false, reason: 'This app’s subscription can’t be checked here yet.' }));
-      return;
-    }
+    const settings = this.env as unknown as Record<string, unknown>;
+    const ownApp = await this.ctx.storage.get<string>('app');
+    const refuse = (reason: string) => socket.send(JSON.stringify({ type: 'entitlement', active: false, reason }));
+    let claimed: Record<string, unknown> = {};
+    try { claimed = JSON.parse(new TextDecoder().decode(fromBase64url(jws.split('.')[1] ?? ''))); } catch { /* verified below */ }
+    // Which app's purchase this is decides the kind it covers; its signature is checked below.
+    const rules = allPurchaseRules(settings).find(candidate => candidate.bundleId === claimed.bundleId)
+      ?? purchaseRules(settings, ownApp);
+    if (!rules) { refuse('This app’s subscription can’t be checked here yet.'); return; }
+    const foreign = rules.app.key !== appGateway(ownApp)?.key;
     const verified = await verifyAppStoreTransaction(jws, this.env as unknown as Record<string, string | undefined>);
+    if ('payload' in verified) {
+      // A purchase for a library carries its token; only the app's own purchase may predate tokens.
+      const token = verified.payload.appAccountToken;
+      const library = await this.ctx.storage.get<string>('library');
+      if (typeof token === 'string' && token) {
+        if (!library || token.toLowerCase() !== await libraryAccountToken(library)) { refuse('This purchase is for another library.'); return; }
+      } else if (foreign) { refuse('This purchase is not tied to this library.'); return; }
+    }
     const renewal = renewalJWS === undefined ? undefined
       : await verifyAppStoreTransaction(renewalJWS, this.env as unknown as Record<string, string | undefined>);
     const granted = renewal && 'reason' in renewal ? renewal
@@ -1101,6 +1128,18 @@ export class Tunnel extends DurableObject<Env> {
     if ('reason' in granted) {
       console.warn('Taupe Tunnel entitlement refused:', { reason: granted.reason, ...appStoreLogContext(jws) });
       socket.send(JSON.stringify({ type: 'entitlement', active: false, reason: granted.reason }));
+      return;
+    }
+    if (foreign) {
+      // Another app's purchase in this library: it opens that app's kind of data here until it
+      // expires. The device sends it again on each connection; no notifications follow it.
+      const kind = APP_KINDS[rules.app.key];
+      await this.ctx.storage.transaction(async storage => {
+        const coverage = (await storage.get<Record<string, { expires: number; product: string }>>('coverage')) ?? {};
+        coverage[kind] = { expires: granted.expires, product: granted.product };
+        await storage.put('coverage', coverage);
+      });
+      socket.send(JSON.stringify({ type: 'entitlement', active: granted.expires > Date.now(), product: granted.product, expires: granted.expires, kind }));
       return;
     }
     const tunnel = await this.ctx.storage.get<string>('tunnel');
@@ -1778,6 +1817,10 @@ poll();
     if (stored && stored !== presented) return error(401, 'unauthorized', 'Wrong tunnel secret.');
     if (!stored) await this.ctx.storage.put('secret', presented);
     await this.ctx.storage.put('tunnel', tunnel);
+    // The library this device opens. It is the device's own claim, so it only decides which
+    // purchases match (their appAccountToken); coverage is never shared between tunnels.
+    const library = request.headers.get('x-colophon-library');
+    if (library && /^[A-Za-z0-9_.:-]{1,128}$/.test(library)) await this.ctx.storage.put('library', library);
     const device = (request.headers.get('x-marginalia-device') ?? 'device').slice(0, 64);
     const platform = (request.headers.get('x-marginalia-platform') ?? 'unknown').slice(0, 32);
     // The same device reconnecting replaces its old socket; other devices stay.
@@ -2116,6 +2159,28 @@ export function purchaseRules(settings: Record<string, unknown>, key: unknown): 
 function allPurchaseRules(settings: Record<string, unknown>): PurchaseRules[] {
   return Object.keys(APP_GATEWAYS).map(key => purchaseRules(settings, key)).filter((rules): rules is PurchaseRules => rules !== null);
 }
+/// The kind of data each app's purchase covers (Mike, 5 December 2026: "App buys access for
+/// certain type of data and rented home gets full library").
+export const APP_KINDS: Record<string, string> = { taupe: 'podcasts', sepia: 'books', tawny: 'saved', fawn: 'notes' };
+/// The kind a Colophon tool reads, from its namespace; null for `library__` tools, which every
+/// covered library may use, and 'other' for a namespace no app's purchase names.
+export function kindOfTool(name: string): string | null {
+  const namespace = name.split('__')[0];
+  if (namespace === 'library') return null;
+  if (namespace.startsWith('listening')) return 'podcasts';
+  if (namespace === 'reading.books' || namespace === 'reading.projects') return 'books';
+  if (namespace === 'reading.saved') return 'saved';
+  if (['notes', 'marks', 'connections'].some(prefix => namespace === prefix || namespace.startsWith(`${prefix}.`))) return 'notes';
+  return 'other';
+}
+/// The App Store `appAccountToken` an app sets on a purchase for a library: the first 16 bytes
+/// of SHA-256("luff-library:" + library ID), as a UUID. It ties the purchase to the library.
+export async function libraryAccountToken(library: string): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`luff-library:${library}`)));
+  const hex = [...digest.slice(0, 16)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 /// What a library without its app's subscription is told.
 export function subscriptionNeeded(app: AppGatewayConfig | null, what = 'chat apps'): string {
   return `This library needs ${app?.subscription ?? 'a subscription'} for ${what}.`;
@@ -2227,9 +2292,14 @@ export class Gateway extends Tunnel {
 
   /// The relay's own list where it narrows the tools (Taupe). Elsewhere it also passes Colophon's
   /// `namespace__tool` tools, which the device itself narrows to what each pairing may use.
-  private toolAllowed(name: string): boolean {
-    if (Object.hasOwn(this.toolAnnotations, name)) return true;
-    return !this.toolsFixed && COLOPHON_TOOL.test(name) && !NEVER_FORWARDED_TOOLS.includes(name);
+  private toolAllowed(name: string, covered: string[] | null = null): boolean {
+    const listed = Object.hasOwn(this.toolAnnotations, name)
+      || (!this.toolsFixed && COLOPHON_TOOL.test(name) && !NEVER_FORWARDED_TOOLS.includes(name));
+    if (!listed || covered === null) return listed;
+    // While the relay charges, a tool reads only a kind of data the library's purchases cover.
+    const kind = kindOfTool(name);
+    const own = this.app ? APP_KINDS[this.app.key] : undefined;
+    return kind === null || covered.includes(kind) || (kind === 'other' && own !== undefined && covered.includes(own));
   }
 
   protected override async chatAvailable(tunnel?: string): Promise<boolean> {
@@ -2249,13 +2319,14 @@ export class Gateway extends Tunnel {
       return { status: 403, body: JSON.stringify({ error: 'wrong_app', message: 'This library is for another app.' }) };
     }
     let message: { jsonrpc?: string; id?: unknown; method?: string; params?: { name?: string } } | undefined;
+    const covered = path === '/mcp' ? await device.coveredKinds() : null;
     if (path === '/mcp') {
       try { message = JSON.parse(body); } catch { return { status: 400, body: JSON.stringify({ error: 'invalid_request' }) }; }
       if (!message || Array.isArray(message) || message.jsonrpc !== '2.0' || typeof message.method !== 'string') {
         return { status: 400, body: JSON.stringify({ error: 'invalid_request' }) };
       }
       if (!['initialize', 'ping', 'notifications/initialized', 'tools/list', 'tools/call'].includes(message.method)
-        || (message.method === 'tools/call' && (typeof message.params?.name !== 'string' || !this.toolAllowed(message.params.name)))) {
+        || (message.method === 'tools/call' && (typeof message.params?.name !== 'string' || !this.toolAllowed(message.params.name, covered)))) {
         return { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: message.id ?? null, error: { code: -32601, message: this.appBrand ? `This tool or method is not available through this ${this.appBrand} connector.` : 'This tool or method is not available through Ligature.' } }) };
       }
     }
@@ -2267,7 +2338,7 @@ export class Gateway extends Tunnel {
       try { result = JSON.parse(reply.body); } catch { return null; }
       if (!result || typeof result !== 'object' || Array.isArray(result)) return null;
       if (Array.isArray(result.result?.tools)) {
-        result.result.tools = result.result.tools.filter(tool => tool && typeof tool.name === 'string' && this.toolAllowed(tool.name)).map(tool => {
+        result.result.tools = result.result.tools.filter(tool => tool && typeof tool.name === 'string' && this.toolAllowed(tool.name, covered)).map(tool => {
           const known = Object.hasOwn(this.toolAnnotations, tool.name as string) ? this.toolAnnotations[tool.name as string] : null;
           return {
             ...tool, ...(known?.title ? { title: known.title } : {}),
