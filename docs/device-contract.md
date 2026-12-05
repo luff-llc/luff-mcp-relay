@@ -14,8 +14,11 @@ upstream adapter bundled. The synthetic demo is not a production device server.
    `fawn`); the library is then that app's for good (the first app named keeps it)
    and answers chat apps only at `/<key>/mcp`. Each app keeps its own tunnel secret.
    The connect request may carry `X-Colophon-Library: <library ID>`; purchases are matched to it
-   by their `appAccountToken`. A device may send several `entitlement` messages, one per
-   purchase found in the library; each covers its app's kind of data on this tunnel.
+   by their `appAccountToken`. One `entitlement` frame may carry several proofs from the
+   library's `library.purchases` records: `jws` holds them separated by single spaces, each a
+   transaction JWS optionally followed by `~` and its renewal JWS (at most 8). Each proof gets
+   its own reply and covers its app's kind of data on this tunnel. `library.purchases` tools are
+   never forwarded to chat apps.
 4. Receive `{id, method, path, headers, body}` envelopes. `body` is base64 bytes.
    Reply with matching `id`, HTTP `status`, `contentType` and base64 `body`.
 5. `/sealed` uses X25519 and HKDF-SHA256, salt `ephemeralPublic || devicePublic`,

@@ -1943,12 +1943,27 @@ poll();
       await this.maybeRunHostedAgent();
       return;
     }
-    if (reply.type === 'entitlement' && typeof reply.jws === 'string' && reply.jws.length < 20_000) {
+    if (reply.type === 'entitlement' && typeof reply.jws === 'string' && reply.jws.length < 20_000 * 8) {
       if (reply.renewalJWS !== undefined && (typeof reply.renewalJWS !== 'string' || reply.renewalJWS.length >= 20_000)) {
         socket.send(JSON.stringify({ type: 'entitlement', active: false, reason: 'Invalid renewal proof.' }));
         return;
       }
-      await this.receiveEntitlement(socket, reply.jws, reply.renewalJWS);
+      // Several proofs from the library may come in one frame: separated by single spaces, each a
+      // transaction JWS optionally followed by `~` and its renewal JWS (a compact JWS has neither).
+      const proofs = reply.jws.split(' ').filter(Boolean).slice(0, 8);
+      if (proofs.length === 1 && !proofs[0].includes('~')) {
+        if (proofs[0].length >= 20_000) { socket.send(JSON.stringify({ type: 'entitlement', active: false, reason: 'Invalid proof.' })); return; }
+        await this.receiveEntitlement(socket, proofs[0], reply.renewalJWS);
+        return;
+      }
+      for (const proof of proofs) {
+        const [transaction, renewal, extra] = proof.split('~');
+        if (extra !== undefined || !transaction || transaction.length >= 20_000 || (renewal !== undefined && (!renewal || renewal.length >= 20_000))) {
+          socket.send(JSON.stringify({ type: 'entitlement', active: false, reason: 'Invalid proof.' }));
+          continue;
+        }
+        await this.receiveEntitlement(socket, transaction, renewal);
+      }
       return;
     }
     if (reply.type === 'push-token' && reply.token && /^[a-f0-9]{64,200}$/.test(reply.token)) {
@@ -2295,7 +2310,9 @@ export class Gateway extends Tunnel {
   private toolAllowed(name: string, covered: string[] | null = null): boolean {
     const listed = Object.hasOwn(this.toolAnnotations, name)
       || (!this.toolsFixed && COLOPHON_TOOL.test(name) && !NEVER_FORWARDED_TOOLS.includes(name));
-    if (!listed || covered === null) return listed;
+    // A paired chat app never reads the library's receipts.
+    if (!listed || name.split('__')[0].startsWith('library.purchases')) return false;
+    if (covered === null) return listed;
     // While the relay charges, a tool reads only a kind of data the library's purchases cover.
     const kind = kindOfTool(name);
     const own = this.app ? APP_KINDS[this.app.key] : undefined;

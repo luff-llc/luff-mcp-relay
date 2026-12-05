@@ -1116,3 +1116,19 @@ test('Taupe’s own purchase still works without a token, and with the right one
 test('with the paywall off every kind is open', async () => {
   assert.equal(await tunnelWith({}, { app: 'sepia' }).tunnel.coveredKinds(), null);
 });
+
+test('several proofs in one frame: space-separated, each with an optional ~renewal; the one-proof form still works', async () => {
+  const token = await relay.libraryAccountToken('lib-1');
+  const { tunnel, store } = tunnelWith({ TUNNEL_PAYWALL: 'on', ...trusted, APP_PURCHASES: JSON.stringify({ sepia: { bundleId: 'org.example.sepia', products: ['org.example.sepia.pro.'] } }) },
+    { app: 'sepia', library: 'lib-1' });
+  const socket = sent();
+  const taupe = jws(purchase({ appAccountToken: token }));
+  const sepia = jws(purchase({ bundleId: 'org.example.sepia', productId: 'org.example.sepia.pro.yearly', originalTransactionId: '3000000001', transactionId: '3000000001', appAccountToken: token }));
+  await tunnel.webSocketMessage(socket, JSON.stringify({ type: 'entitlement', jws: `${taupe}~${jws({ originalTransactionId: '2000000001', productId: 'org.luff.taupe.tunnel.yearly', environment: 'Sandbox', signedDate: now })} ${sepia} bad~a~b` }));
+  assert.equal(socket.messages.length, 3);
+  assert.equal(socket.messages[0].kind, 'podcasts');
+  assert.equal(socket.messages[1].active, true);
+  assert.equal(socket.messages[2].reason, 'Invalid proof.');
+  assert.deepEqual((await tunnel.coveredKinds()).sort(), ['books', 'podcasts']);
+  assert.equal(store.get('entitlement').product, 'org.example.sepia.pro.yearly');
+});

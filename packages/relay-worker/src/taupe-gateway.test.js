@@ -547,3 +547,20 @@ test('while charging, an app path serves only the kinds this library’s purchas
   assert.equal(refused.error.code, -32601);
   assert.equal(h.state.mcp.some(call => call.message.params?.name === 'reading.books__list'), false);
 });
+
+test('a chat app never sees the library’s receipts, even with every kind open', async () => {
+  const h = harness({ app: 'sepia' });
+  await h.ready;
+  const { client, resource, selectedHTML } = await sepiaAuthorization(h);
+  const requestId = /request=([^"&]+)/.exec(selectedHTML)?.[1];
+  h.state.approved = true;
+  const redirect = new URL((await (await h.call(`/sepia/oauth/authorize/status?request=${requestId}`)).json()).redirect);
+  const tokens = await (await h.call('/sepia/oauth/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'authorization_code', code: redirect.searchParams.get('code'), client_id: client.client_id,
+      redirect_uri: callback, code_verifier: verifier, resource }).toString() })).json();
+  h.state.tools = [{ name: 'library__status' }, { name: 'library.purchases__list' }, { name: 'reading.books__list' }];
+  const listed = await (await h.call('/sepia/mcp', h.mcp(tokens.access_token, 'tools/list'))).json();
+  assert.deepEqual(listed.result.tools.map(tool => tool.name), ['library__status', 'reading.books__list']);
+  const refused = await (await h.call('/sepia/mcp', h.mcp(tokens.access_token, 'tools/call', { name: 'library.purchases__list' }))).json();
+  assert.equal(refused.error.code, -32601);
+});
