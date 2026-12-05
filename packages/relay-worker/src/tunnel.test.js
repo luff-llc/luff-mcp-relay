@@ -8,8 +8,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import ts from 'typescript';
 
-// The public settings of the relay.toolsperson.com deployment, under which these tests were written.
-globalThis.RELAY_TEST_DEFAULTS = { RELAY_ORIGIN: 'https://relay.toolsperson.com', APNS_TOPICS: 'org.marginalia.reader,org.luff.taupe', APNS_SCOPED_TOPICS: 'org.luff.taupe' };
+// Settings like a deployment that serves Taupe and an older reader app: one origin, two wake topics, Taupe on scoped keys.
+globalThis.RELAY_TEST_DEFAULTS = { RELAY_ORIGIN: 'https://relay.example', APNS_TOPICS: 'org.marginalia.reader,org.luff.taupe', APNS_SCOPED_TOPICS: 'org.luff.taupe' };
 
 // Taupe Tunnel: the App Store entitlement and the paywall. Same harness as index.test.js.
 globalThis.WebSocketRequestResponsePair = class { constructor(request, response) { this.request = request; this.response = response; } };

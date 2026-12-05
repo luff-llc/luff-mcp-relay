@@ -3,8 +3,8 @@ import { generateKeyPairSync, verify, webcrypto } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import ts from 'typescript';
 
-// The public settings of the relay.toolsperson.com deployment, under which these tests were written.
-globalThis.RELAY_TEST_DEFAULTS = { RELAY_ORIGIN: 'https://relay.toolsperson.com', APNS_TOPICS: 'org.marginalia.reader,org.luff.taupe', APNS_SCOPED_TOPICS: 'org.luff.taupe' };
+// Settings like a deployment that serves Taupe and an older reader app: one origin, two wake topics, Taupe on scoped keys.
+globalThis.RELAY_TEST_DEFAULTS = { RELAY_ORIGIN: 'https://relay.example', APNS_TOPICS: 'org.marginalia.reader,org.luff.taupe', APNS_SCOPED_TOPICS: 'org.luff.taupe' };
 import test from 'node:test';
 globalThis.crypto ??= webcrypto;
 const source = await readFile(new URL('./index.ts', import.meta.url), 'utf8');

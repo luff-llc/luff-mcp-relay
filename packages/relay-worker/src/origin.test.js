@@ -4,8 +4,8 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import ts from 'typescript';
 
-// The public settings of the relay.toolsperson.com deployment, under which these tests were written.
-globalThis.RELAY_TEST_DEFAULTS = { RELAY_ORIGIN: 'https://relay.toolsperson.com', APNS_TOPICS: 'org.marginalia.reader,org.luff.taupe', APNS_SCOPED_TOPICS: 'org.luff.taupe' };
+// Settings like a deployment that serves Taupe and an older reader app: one origin, two wake topics, Taupe on scoped keys.
+globalThis.RELAY_TEST_DEFAULTS = { RELAY_ORIGIN: 'https://relay.example', APNS_TOPICS: 'org.marginalia.reader,org.luff.taupe', APNS_SCOPED_TOPICS: 'org.luff.taupe' };
 
 globalThis.WebSocketRequestResponsePair = class {};
 const source = await readFile(new URL('./index.ts', import.meta.url), 'utf8');
@@ -15,8 +15,8 @@ const moduleSource = ts.transpile(source.replace(
 ), { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 });
 const loaded = await import(`data:text/javascript;base64,${Buffer.from(moduleSource).toString('base64')}`);
 const relay = { ...loaded, default: { fetch: (request, env) => loaded.default.fetch(request, { ...globalThis.RELAY_TEST_DEFAULTS, ...env }) } };
-const origin = 'https://relay-staging.toolsperson.com';
-const production = 'https://relay.toolsperson.com';
+const origin = 'https://relay-staging.example';
+const production = 'https://relay.example';
 const tunnelId = 'd'.repeat(32);
 const callback = 'https://chat.example/callback';
 const verifier = 'v'.repeat(64);

@@ -4,8 +4,8 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import ts from 'typescript';
 
-// The public settings of the relay.toolsperson.com deployment, under which these tests were written.
-globalThis.RELAY_TEST_DEFAULTS = { RELAY_ORIGIN: 'https://relay.toolsperson.com', APNS_TOPICS: 'org.marginalia.reader,org.luff.taupe', APNS_SCOPED_TOPICS: 'org.luff.taupe' };
+// Settings like a deployment that serves Taupe and an older reader app: one origin, two wake topics, Taupe on scoped keys.
+globalThis.RELAY_TEST_DEFAULTS = { RELAY_ORIGIN: 'https://relay.example', APNS_TOPICS: 'org.marginalia.reader,org.luff.taupe', APNS_SCOPED_TOPICS: 'org.luff.taupe' };
 import { openRequest, privateKeyFromRaw, rawPublicKey, b64url } from '../../marginalia-connect/src/sealed.mjs';
 
 globalThis.WebSocketRequestResponsePair = class {
@@ -20,7 +20,7 @@ const moduleSource = ts.transpile(source.replace(
 const loaded = await import(`data:text/javascript;base64,${Buffer.from(moduleSource).toString('base64')}`);
 const relay = { ...loaded, default: { fetch: (request, env) => loaded.default.fetch(request, { ...globalThis.RELAY_TEST_DEFAULTS, ...env }) } };
 
-const origin = 'https://relay.toolsperson.com';
+const origin = 'https://relay.example';
 const taupeResource = `${origin}/taupe/mcp`;
 const marginaliaResource = `${origin}/mcp`;
 const tunnelId = 'c'.repeat(32);
