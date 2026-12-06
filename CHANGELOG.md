@@ -2,11 +2,13 @@
 
 ## Unreleased developer preview
 
-- Every app gateway is paid: with the paywall on, Sepia, Tawny and Fawn libraries need their
-  app's subscription too. Their App Store purchases come from `APP_PURCHASES`; App Store
-  notifications are accepted for any app named there.
-- Coverage by library and kind: a purchase tied to the library (`appAccountToken`) covers its
-  app's kind of data on any app's path; tools are served only for covered kinds while charging.
+- The paywall asks LUFF's checker (`RELAY_CHECK_URL`, `RELAY_CHECK_TOKEN`) by library and kind,
+  passing on the device's proofs; the relay's own App Store verifier, its notification
+  handling and the entitlement index are gone (notifications are forwarded to
+  `RELAY_NOTIFICATIONS_URL`). A library claim counts only after the checker accepted one of
+  that tunnel's own proofs for it.
+- Every app gateway is paid: with the paywall on, Sepia, Tawny and Fawn libraries need coverage too.
+- Coverage by library and kind: a path serves only tools of kinds the library is covered for.
 - One gateway per app at `/<app>/mcp` for Taupe, Sepia, Tawny and Fawn, from one table: each
   app's name, code steps, scopes and metadata. Only Taupe is paid and only Taupe's tools are
   narrowed by the relay; the other apps' gateways (and the root) pass Colophon's

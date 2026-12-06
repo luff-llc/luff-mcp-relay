@@ -75,27 +75,26 @@ which the device has already narrowed to what the pairing may use. Taupe's gatew
 keeps its own Durable Object class (`TaupeGateway`); the others are named objects
 (`app:<key>`) in `GATEWAY`, so adding one needs no migration.
 
-Chat-app access is paid in every app. With `TUNNEL_PAYWALL = "on"`, a library of any
-of these apps needs its app's subscription; Taupe's purchases (Taupe Tunnel) are built in,
-and the operator names the others in `APP_PURCHASES` (JSON:
-`{"sepia":{"bundleId":"…","products":["product.prefix."]}}`) once they exist in App Store
-Connect. Until then those libraries get a subscription page with the paywall on.
+Chat-app access is paid in every app (Mike, 5 December 2026). With `TUNNEL_PAYWALL = "on"`,
+the relay asks LUFF's checker whether a library is covered for a kind of data: podcasts
+(Taupe), books (Sepia), saved (Tawny), notes (Fawn), or `*` for a rented home, which covers
+every kind. `RELAY_CHECK_URL` is the checker's `POST …/check` address and the secret
+`RELAY_CHECK_TOKEN` its bearer. The relay verifies no purchase itself: it passes on the
+proofs its device sent (`entitlement` frames) and keeps none.
 
-Each app's purchase covers one kind of data (Taupe: podcasts, Sepia: books, Tawny: saved
-articles, Fawn: notes), on any app's path, for the library it was bought for. The device names
-its library in the WebSocket header `X-Colophon-Library`; a purchase's `appAccountToken` must
-be the first 16 bytes of SHA-256(`luff-library:` + library ID) as a UUID. Another app's
-purchase must carry it; an app's own purchase may predate it. Coverage belongs to the tunnel
-that presented the proof and is never looked up by library ID, which isn't a secret. While the
-relay charges, a path lists and calls only tools whose namespace is a covered kind
-(`library__` tools always). A rented home covering the full library is to come from the
-luff.works check. For Taupe: With `TUNNEL_PAYWALL = "on"`, a Taupe library
-needs a current Taupe Tunnel subscription for chat apps and agents: the device
-sends its App Store signed transaction, the relay checks Apple's chain itself and
-keeps only the product, expiry and transaction identity. App Store Server
-Notifications (Version 2) go to `/v1/appstore/notifications`.
-`APPSTORE_ENVIRONMENTS` lists the accepted App Store environments (default
-`Production,Sandbox`). These need the `TAUPE_GATEWAY` and `ENTITLEMENT_INDEX`
+The device names its library in the WebSocket header `X-Colophon-Library`. That is only the
+device's claim, and a library ID isn't a secret, so the relay asks about a library only after
+the checker accepted at least one of this tunnel's own proofs for it (`accepted` in the
+answer; the checker matches a purchase's `appAccountToken`, the first 16 bytes of
+SHA-256(`luff-library:` + library ID) as a UUID). A covered answer is kept until its end or
+an hour, a refusal five minutes; an unreachable checker means not covered. While the relay
+charges, a path lists and calls only tools whose namespace is a covered kind (`library__`
+tools always; `library.purchases` tools never). A library with only a rented home can't
+prove its claim yet and stays closed on the relay.
+
+App Store Server Notifications (Version 2) that arrive at `/v1/appstore/notifications` go
+on unchanged to `RELAY_NOTIFICATIONS_URL`. The `ENTITLEMENT_INDEX` binding and the empty
+`EntitlementIndex` class stay so that migration `v4` holds. These need the `TAUPE_GATEWAY` and `ENTITLEMENT_INDEX`
 bindings and migration `v4`. Without `TUNNEL_PAYWALL` nothing is charged. Optional Directory verification uses
 the `OPENAI_APPS_CHALLENGE` secret; it is unrelated to OAuth.
 

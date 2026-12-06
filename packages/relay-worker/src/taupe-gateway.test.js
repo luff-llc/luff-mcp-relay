@@ -149,6 +149,14 @@ function harness({ paywall = false, app = 'taupe' } = {}) {
   return { call, env, gateway, appGateways, taupeGateway, store: taupeGatewayStore.values, marginaliaStore: gatewayStore.values, codes, libraries, state, phone, ready, mcp };
 }
 
+/// The checker's cached answers on a proven library: these kinds covered, the rest refused.
+function cover(h, kinds) {
+  const store = h.libraries.get(tunnelId).store;
+  store.set('library', 'lib-1');
+  store.set('provenLibrary', 'lib-1');
+  for (const kind of ['*', 'podcasts', 'books', 'saved', 'notes']) store.set(`check:${kind}`, { covered: kinds.includes(kind), until: Date.now() + 60_000 });
+}
+
 function authorizeQuery(clientId, resource = taupeResource) {
   return new URLSearchParams({ response_type: 'code', client_id: clientId, redirect_uri: callback,
     code_challenge: challenge, code_challenge_method: 'S256', resource, scope: 'library', state: 'taupe-state' });
@@ -380,14 +388,14 @@ test('a device revocation forgets the Taupe grant and makes its refresh token un
 test('an entitled Taupe library can connect while paywall is on, then expires into a real 402', async () => {
   const h = harness({ paywall: true });
   await h.ready;
-  h.libraries.get(tunnelId).store.set('entitlement', { expires: Date.now() + 60_000 });
+  cover(h, ['podcasts']);
   const client = await register(h);
   const { tokens } = await finishAuthorization(h, client.client_id);
   const allowed = await h.call('/taupe/mcp', h.mcp(tokens.access_token, 'tools/list'));
   assert.equal(allowed.status, 200);
   const deviceCallsBeforeExpiry = h.state.mcp.length;
 
-  h.libraries.get(tunnelId).store.set('entitlement', { expires: Date.now() - 1 });
+  cover(h, []);
   const expired = await h.call('/taupe/mcp', h.mcp(tokens.access_token, 'tools/list'));
   assert.equal(expired.status, 402);
   assert.match(await expired.text(), /tunnel_required/);
@@ -513,25 +521,11 @@ test('Sepia is paid too: with the paywall on and no purchase, chat apps get a Se
   assert.equal(h.state.calls.includes('pairing'), false);
 });
 
-test('purchase rules: Taupe built in, other apps only once the operator names their purchases', () => {
-  assert.equal(relay.purchaseRules({}, 'taupe').bundleId, 'org.luff.taupe');
-  assert.equal(relay.purchaseRules({}, 'sepia'), null);
-  const settings = { APP_PURCHASES: JSON.stringify({ sepia: { bundleId: 'org.example.sepia', products: ['org.example.sepia.pro.'] } }) };
-  assert.deepEqual(relay.purchaseRules(settings, 'sepia').products, ['org.example.sepia.pro.']);
-  assert.equal(relay.purchaseRules({ APP_PURCHASES: '{bad' }, 'sepia'), null);
-  const payload = { bundleId: 'org.example.sepia', productId: 'org.example.sepia.pro.yearly', expiresDate: Date.now() + 60_000,
-    originalTransactionId: 'o1', transactionId: 't1', purchaseDate: Date.now(), environment: 'Sandbox' };
-  const rules = relay.purchaseRules(settings, 'sepia');
-  const granted = relay.tunnelEntitlement(payload, Date.now(), undefined, { ...rules, subscription: rules.app.subscription });
-  assert.equal(granted.product, 'org.example.sepia.pro.yearly');
-  assert.match(relay.tunnelEntitlement(payload).reason, /another app/);
-});
-
 test('while charging, an app path serves only the kinds this library’s purchases cover', async () => {
   const h = harness({ app: 'sepia', paywall: true });
   await h.ready;
   // A Taupe purchase for this library, presented by this Sepia tunnel: podcasts only.
-  h.libraries.get(tunnelId).store.set('coverage', { podcasts: { expires: Date.now() + 60_000, product: 'org.luff.taupe.tunnel.yearly' } });
+  cover(h, ['podcasts']);
   const { client, resource, selectedHTML } = await sepiaAuthorization(h);
   const requestId = /request=([^"&]+)/.exec(selectedHTML)?.[1];
   assert.ok(requestId, 'covered for one kind, so the pairing goes ahead');

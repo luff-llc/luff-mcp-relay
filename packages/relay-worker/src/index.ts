@@ -606,316 +606,70 @@ export async function handleDoor(request: Request, env: Env, origin: string, con
   return withCORS(new Response(reply.body, { status: reply.status, headers: back }));
 }
 
-// MARK: Taupe Tunnel entitlement (App Store)
+// MARK: Paid access (the shared checker)
 //
-// Taupe sells Taupe Tunnel in the App Store. The device sends the signed transaction (JWS)
-// for its subscription when it connects; the relay checks Apple's signature chain itself,
-// so a device cannot claim a subscription it doesn't have. Nothing about the library is
-// involved: the relay keeps only the product, expiry and original transaction id.
+// Chat-app access is paid (Mike, 5 December 2026). The relay doesn't verify purchases itself:
+// it asks LUFF's checker (`RELAY_CHECK_URL`, bearer `RELAY_CHECK_TOKEN`) whether a library is
+// covered for a kind of data, and passes on the proofs its device sent so the checker learns
+// them. A library ID is the device's own claim, so the relay only asks about a library after
+// the checker accepted one of this tunnel's own proofs for it.
 
-/// SHA-256 of Apple Root CA - G3 (DER), from apple.com/certificateauthority.
-const APPLE_ROOT_G3_SHA256 = '63343abfb89a6a03ebb57e9b3f5fa7be7c4f5c756f3017b3a8c488c3653e9179';
-const TAUPE_BUNDLE_ID = 'org.luff.taupe';
 /// Taupe's own chat-app gateway: the same OAuth relay under /taupe, with Taupe's read-only tools.
 const TAUPE_BASE_PATH = '/taupe';
 /// Where a Taupe library shows its pairing code.
 const TAUPE_CODE_STEPS = 'In Taupe, open Settings › Agents › Taupe Tunnel › Connect a Chat App, and enter the code it shows.';
-const TUNNEL_PRODUCT_PREFIX = 'org.luff.taupe.tunnel.';
 /// Sealed requests a day a Taupe library without Taupe Tunnel may make: enough for the free,
 /// read-only web view. The device itself refuses agents without the subscription.
 const FREE_SEALED_PER_DAY = 500;
-const OID_APPLE_LEAF = '2a864886f76364060b01';       // 1.2.840.113635.100.6.11.1
-const OID_APPLE_INTERMEDIATE = '2a864886f76364060201'; // 1.2.840.113635.100.6.2.1
+/// How long the relay keeps the checker's answers.
+const CHECK_COVERED_MS = 3600_000;
+const CHECK_REFUSED_MS = 5 * 60_000;
 
-export interface Entitlement {
-  source: 'appStore'; product: string; expires: number; environment: string; original: string; checked: number;
-  transactionId?: string; purchaseDate?: number;
-  willRenew?: boolean; notificationDate?: number; renewalStatusDate?: number; transactionDate?: number; proofDate?: number; endedAt?: number;
-  positiveExpires?: number; positiveAt?: number;
-  endReason?: string; revokedAt?: number; expiredAt?: number; expiredReason?: string;
-  refundAt?: number; refundReversedAt?: number;
-  legacyEndTransactionId?: string; legacyEndPurchaseDate?: number;
-}
-type AppStoreSettings = Record<string, string | undefined>;
+export interface CheckAnswer { covered: boolean; by: 'app' | 'home' | null; until: number | null; accepted?: number }
+export interface PurchaseProof { store: 'appstore'; signedTransaction: string; signedRenewal?: string }
 
-function appStoreEnvironmentReason(environment: unknown, settings: AppStoreSettings): string | undefined {
-  if (environment === 'Xcode') {
-    return settings.ALLOW_XCODE_STOREKIT === '1' ? undefined : 'Local StoreKit test purchases are not accepted here.';
-  }
-  const allowed = (settings.APPSTORE_ENVIRONMENTS ?? 'Production,Sandbox').split(',').map(value => value.trim());
-  if (typeof environment !== 'string' || !environment || !allowed.includes(environment)) {
-    return 'App Store environment is not accepted here.';
-  }
-}
-
-function appStoreLogContext(jws: string): { environment?: string; product?: string } {
-  // These fields are untrusted when verification fails. Log only fixed labels, never payload text.
+/// One question to the checker. Null when it can't be reached or answers nonsense: the relay
+/// then treats the kind as not covered (fail closed).
+export async function askChecker(settings: Record<string, unknown>, library: string, kind: string, proofs: PurchaseProof[] = []): Promise<CheckAnswer | null> {
+  const url = typeof settings.RELAY_CHECK_URL === 'string' ? settings.RELAY_CHECK_URL : '';
+  const token = typeof settings.RELAY_CHECK_TOKEN === 'string' ? settings.RELAY_CHECK_TOKEN : '';
+  if (!url || !token) return null;
   try {
-    const payload = JSON.parse(new TextDecoder().decode(fromBase64url(jws.split('.')[1])));
-    const environment = payload.environment ?? payload.data?.environment;
-    const product = payload.productId;
-    return {
-      environment: environment === 'Sandbox' || environment === 'Production' || environment === 'Xcode' ? environment : 'other',
-      product: typeof product === 'string' && product.startsWith(TUNNEL_PRODUCT_PREFIX) ? 'taupe-tunnel' : 'other',
-    };
-  } catch { return {}; }
-}
-
-interface DER { tag: number; start: number; header: number; length: number }
-function derAt(bytes: Uint8Array, start: number): DER {
-  const tag = bytes[start];
-  let length = bytes[start + 1], header = 2;
-  if (length & 0x80) {
-    const count = length & 0x7f;
-    if (count < 1 || count > 4) throw new Error('der');
-    length = 0;
-    for (let index = 0; index < count; index++) length = length * 256 + bytes[start + 2 + index];
-    header += count;
-  }
-  if (start + header + length > bytes.length) throw new Error('der');
-  return { tag, start, header, length };
-}
-function derChildren(bytes: Uint8Array, node: DER): DER[] {
-  const children: DER[] = [];
-  let offset = node.start + node.header;
-  const end = offset + node.length;
-  while (offset < end) { const child = derAt(bytes, offset); children.push(child); offset = child.start + child.header + child.length; }
-  return children;
-}
-const derValue = (bytes: Uint8Array, node: DER): Uint8Array => bytes.slice(node.start + node.header, node.start + node.header + node.length);
-const derWhole = (bytes: Uint8Array, node: DER): Uint8Array => bytes.slice(node.start, node.start + node.header + node.length);
-const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
-
-interface Certificate { der: Uint8Array; tbs: Uint8Array; signatureHash: 'SHA-256' | 'SHA-384'; signature: Uint8Array; spki: Uint8Array; curve: 'P-256' | 'P-384'; notBefore: number; notAfter: number }
-
-function derTime(bytes: Uint8Array, node: DER): number {
-  const text = new TextDecoder().decode(derValue(bytes, node));
-  const full = node.tag === 0x17 ? (Number(text.slice(0, 2)) < 50 ? '20' : '19') + text : text;
-  return Date.UTC(Number(full.slice(0, 4)), Number(full.slice(4, 6)) - 1, Number(full.slice(6, 8)),
-    Number(full.slice(8, 10)), Number(full.slice(10, 12)), Number(full.slice(12, 14)));
-}
-
-/// Just enough X.509 to check an ECDSA chain: the signed part, the signature and the key.
-export function parseCertificate(der: Uint8Array): Certificate {
-  const root = derAt(der, 0);
-  const [tbsNode, algorithm, signatureNode] = derChildren(der, root);
-  const fields = derChildren(der, tbsNode);
-  const offset = fields[0].tag === 0xa0 ? 1 : 0;
-  const validity = derChildren(der, fields[offset + 3]);
-  const spkiNode = fields[offset + 5];
-  const curveOID = hex(derValue(der, derChildren(der, derChildren(der, spkiNode)[0])[1]));
-  const algorithmOID = hex(derValue(der, derChildren(der, algorithm)[0]));
-  const bitString = derValue(der, signatureNode).slice(1);
-  return {
-    der, tbs: derWhole(der, tbsNode), spki: derWhole(der, spkiNode), signature: bitString,
-    signatureHash: algorithmOID === '2a8648ce3d040303' ? 'SHA-384' : algorithmOID === '2a8648ce3d040302' ? 'SHA-256' : (() => { throw new Error('alg'); })(),
-    curve: curveOID === '2b81040022' ? 'P-384' : curveOID === '2a8648ce3d030107' ? 'P-256' : (() => { throw new Error('curve'); })(),
-    notBefore: derTime(der, validity[0]), notAfter: derTime(der, validity[1]),
-  };
-}
-
-/// DER ECDSA signature (SEQUENCE of two INTEGERs) to WebCrypto's fixed-size r || s.
-function rawSignature(der: Uint8Array, size: number): Uint8Array {
-  const [r, s] = derChildren(der, derAt(der, 0)).map(node => derValue(der, node));
-  const fit = (value: Uint8Array) => { const trimmed = value.slice(Math.max(0, value.length - size)); const out = new Uint8Array(size); out.set(trimmed, size - trimmed.length); return out; };
-  return concat(fit(r), fit(s));
-}
-
-async function issuedBy(child: Certificate, issuer: Certificate): Promise<boolean> {
-  const key = await crypto.subtle.importKey('spki', issuer.spki, { name: 'ECDSA', namedCurve: issuer.curve }, false, ['verify']);
-  return crypto.subtle.verify({ name: 'ECDSA', hash: child.signatureHash }, key, rawSignature(child.signature, issuer.curve === 'P-384' ? 48 : 32), child.tbs);
-}
-
-/// Verifies an App Store signed transaction and returns its payload, or a reason it isn't one.
-/// Xcode's local StoreKit testing signs with its own chain; that is accepted only when
-/// `ALLOW_XCODE_STOREKIT` is "1" (local `wrangler dev`) and the payload says "Xcode".
-export async function verifyAppStoreTransaction(jws: string, settings: AppStoreSettings, now = Date.now()):
-  Promise<{ payload: Record<string, unknown> } | { reason: string }> {
-  try {
-    const [headerPart, payloadPart, signaturePart] = jws.split('.');
-    if (!headerPart || !payloadPart || !signaturePart || jws.split('.').length !== 3) return { reason: 'Not a signed transaction.' };
-    const header = JSON.parse(new TextDecoder().decode(fromBase64url(headerPart))) as { alg?: string; x5c?: string[] };
-    const payload = JSON.parse(new TextDecoder().decode(fromBase64url(payloadPart))) as Record<string, unknown>;
-    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return { reason: 'Not an App Store payload.' };
-    const data = payload.data as Record<string, unknown> | undefined;
-    const environment = payload.environment ?? data?.environment;
-    const environmentReason = appStoreEnvironmentReason(environment, settings);
-    if (environmentReason) return { reason: environmentReason };
-    // Xcode's local StoreKit testing signs with its own, shorter chain; only a local relay accepts it.
-    const xcode = environment === 'Xcode';
-    if (header.alg !== 'ES256' || !Array.isArray(header.x5c) || header.x5c.length < 1 || header.x5c.length > 3
-      || (!xcode && header.x5c.length !== 3)) return { reason: 'Unexpected signature format.' };
-    const chain = header.x5c.map(cert => parseCertificate(fromBase64(cert)));
-    const leaf = chain[0], root = chain[chain.length - 1];
-    if (!xcode) {
-      const trusted = settings.APPSTORE_ROOT_SHA256_OVERRIDE ?? APPLE_ROOT_G3_SHA256;
-      if (hex(new Uint8Array(await crypto.subtle.digest('SHA-256', root.der))) !== trusted) return { reason: 'Not signed by Apple.' };
-      if (!hex(leaf.der).includes(OID_APPLE_LEAF) || !hex(chain[1].der).includes(OID_APPLE_INTERMEDIATE)) return { reason: 'Not an App Store signing certificate.' };
-    }
-    const signedAt = typeof payload.signedDate === 'number' ? payload.signedDate : now;
-    if (chain.some(cert => signedAt < cert.notBefore || signedAt > cert.notAfter)) return { reason: 'A certificate in the chain was not valid when this was signed.' };
-    for (let index = 0; index < chain.length; index++) {
-      if (!(await issuedBy(chain[index], chain[Math.min(index + 1, chain.length - 1)]))) return { reason: 'The certificate chain does not verify.' };
-    }
-    const leafKey = await crypto.subtle.importKey('spki', leaf.spki, { name: 'ECDSA', namedCurve: leaf.curve }, false, ['verify']);
-    const signed = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, leafKey, fromBase64url(signaturePart), encoder.encode(`${headerPart}.${payloadPart}`));
-    if (!signed) return { reason: 'The signature does not verify.' };
-    return { payload };
-  } catch {
-    return { reason: 'Could not read the signed transaction.' };
-  }
-}
-
-/// The entitlement a verified subscription transaction grants (Taupe Tunnel unless `rules` names
-/// another app's purchases), or why it grants none.
-export function tunnelEntitlement(payload: Record<string, unknown>, now = Date.now(), renewal?: Record<string, unknown>,
-  rules: { bundleId: string; products: string[]; subscription: string } = { bundleId: TAUPE_BUNDLE_ID, products: [TUNNEL_PRODUCT_PREFIX], subscription: 'Taupe Tunnel' }): Entitlement | { reason: string } {
-  if (payload.bundleId !== rules.bundleId) return { reason: 'This purchase is for another app.' };
-  if (typeof payload.productId !== 'string' || !rules.products.some(prefix => (payload.productId as string).startsWith(prefix))) return { reason: `This purchase is not ${rules.subscription}.` };
-  if (payload.revocationDate) return { reason: 'This purchase was refunded or revoked.' };
-  if (renewal && (renewal.originalTransactionId !== payload.originalTransactionId
-    || renewal.productId !== payload.productId || renewal.environment !== payload.environment)) {
-    return { reason: 'The signed renewal does not match this purchase.' };
-  }
-  let expires = Number(payload.expiresDate ?? 0);
-  if (typeof payload.expiresDate !== 'number') return { reason: 'Missing subscription expiry.' };
-  if (!Number.isFinite(expires)) return { reason: 'Invalid subscription expiry.' };
-  if (!(expires > now)) {
-    // Only a separately verified renewal proof can extend an expired paid period.
-    if (!renewal || renewal.originalTransactionId !== payload.originalTransactionId
-      || renewal.productId !== payload.productId || renewal.environment !== payload.environment
-      || renewal.isInBillingRetryPeriod !== true || typeof renewal.gracePeriodExpiresDate !== 'number'
-      || !Number.isFinite(renewal.gracePeriodExpiresDate) || renewal.gracePeriodExpiresDate <= now
-      || typeof renewal.signedDate !== 'number' || !Number.isFinite(renewal.signedDate)) {
-      return { reason: 'This subscription has ended.' };
-    }
-    expires = renewal.gracePeriodExpiresDate;
-  }
-  if (typeof payload.originalTransactionId !== 'string' || !payload.originalTransactionId) return { reason: 'Missing original transaction id.' };
-  if (typeof payload.transactionId !== 'string' || !payload.transactionId) return { reason: 'Missing transaction id.' };
-  if (typeof payload.purchaseDate !== 'number' || !Number.isFinite(payload.purchaseDate)) return { reason: 'Missing purchase date.' };
-  return { source: 'appStore', product: payload.productId, expires, environment: String(payload.environment ?? ''),
-    original: payload.originalTransactionId, transactionId: payload.transactionId, purchaseDate: payload.purchaseDate, checked: now };
-}
-
-interface EntitlementUpdate {
-  uuid: string; original: string; environment: string; transactionId: string; purchaseDate: number; signedDate: number;
-  expires?: number; product?: string; willRenew?: boolean; ended?: boolean; endReason?: string; refundReversed?: boolean;
-}
-
-function periodOrder(current: Entitlement, transactionId: string, purchaseDate: number): 'same' | 'newer' | 'older' | 'unknown' {
-  if (!current.transactionId || current.purchaseDate === undefined) return 'unknown';
-  if (current.transactionId === transactionId) return current.purchaseDate === purchaseDate ? 'same' : 'unknown';
-  if (purchaseDate > current.purchaseDate) return 'newer';
-  if (purchaseDate < current.purchaseDate) return 'older';
-  return 'unknown';
-}
-
-function entitlementIndex(env: Env) {
-  const namespace = (env as Env & { ENTITLEMENT_INDEX: DurableObjectNamespace<EntitlementIndex> }).ENTITLEMENT_INDEX;
-  return namespace.get(namespace.idFromName('entitlements'));
-}
-
-/// Small global purchase-to-library index. No library content or signed payloads are retained.
-export class EntitlementIndex extends DurableObject<Env> {
-  private processing: Promise<unknown> = Promise.resolve();
-
-  async register(original: string, tunnel: string, environment: string): Promise<void> {
-    await this.ctx.storage.put(`original:${environment}:${original}`, { tunnel, environment });
-  }
-
-  async deliver(update: EntitlementUpdate): Promise<void> {
-    // Serialize across the Tunnel RPC too, so simultaneous Apple retries cannot both apply.
-    const pending = this.processing.then(async () => {
-      const now = Date.now();
-      const recent = ((await this.ctx.storage.get<{ uuid: string; at: number }[]>('recent')) ?? [])
-        .filter(entry => now - entry.at < 30 * 24 * 3600_000);
-      if (recent.some(entry => entry.uuid === update.uuid)) return;
-      const target = await this.ctx.storage.get<{ tunnel: string; environment: string }>(`original:${update.environment}:${update.original}`)
-        ?? await this.ctx.storage.get<{ tunnel: string; environment: string }>(`original:${update.original}`);
-      if (target && target.environment === update.environment) {
-        await this.env.TUNNELS.get(this.env.TUNNELS.idFromName(target.tunnel)).updateEntitlement(update);
-      }
-      await this.ctx.storage.put('recent', [...recent.slice(-999), { uuid: update.uuid, at: now }]);
+    const response = await fetch(url, {
+      method: 'POST', signal: AbortSignal.timeout(8000),
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ library, kind, ...(proofs.length ? { proofs } : {}) }),
     });
-    this.processing = pending.catch(() => {});
-    await pending;
-  }
+    if (response.status !== 200) return null;
+    const answer = await response.json() as Record<string, unknown>;
+    if (typeof answer.covered !== 'boolean') return null;
+    return {
+      covered: answer.covered, by: answer.by === 'app' || answer.by === 'home' ? answer.by : null,
+      until: typeof answer.until === 'number' && Number.isFinite(answer.until) ? answer.until : null,
+      ...(typeof answer.accepted === 'number' ? { accepted: answer.accepted } : {}),
+    };
+  } catch { return null; }
 }
 
-async function appStoreNotification(request: Request, env: Env): Promise<Response> {
-  const settings = env as unknown as AppStoreSettings;
-  let context: { environment?: string; product?: string } = {};
-  const refused = (reason: string): Response => {
-    console.warn('Taupe Tunnel notification refused:', { reason, ...context });
-    return error(400, 'invalid_notification', reason);
-  };
-  const body = await boundedBody(request);
-  if (body == null) return refused('Could not read the notification body.');
-  let signedPayload: unknown;
-  try { signedPayload = (JSON.parse(body) as { signedPayload?: unknown }).signedPayload; }
-  catch { return refused('Expected a signedPayload.'); }
-  if (typeof signedPayload !== 'string') return refused('Expected a signedPayload.');
-  context = appStoreLogContext(signedPayload);
-  const verified = await verifyAppStoreTransaction(signedPayload, settings);
-  if ('reason' in verified) return refused(verified.reason);
-  const notification = verified.payload;
-  const data = notification.data as Record<string, unknown> | undefined;
-  const rules = allPurchaseRules(settings as unknown as Record<string, unknown>).find(candidate => candidate.bundleId === data?.bundleId);
-  if (!data || !rules) return refused('This notification is for another app.');
-  const environment = data.environment;
-  const policyReason = appStoreEnvironmentReason(environment, settings);
-  if (policyReason) return refused(policyReason);
-  if (typeof notification.notificationUUID !== 'string' || !notification.notificationUUID || notification.notificationUUID.length > 200
-    || typeof notification.notificationType !== 'string' || typeof notification.signedDate !== 'number'
-    || !Number.isFinite(notification.signedDate)) return refused('Missing notification identity or signed date.');
+/// Kept, empty, so the Durable Object binding and migration v4 stay valid. It held the
+/// purchase-to-library index before the checker took over; its old state is unused.
+export class EntitlementIndex extends DurableObject<Env> {}
 
-  let transaction: Record<string, unknown> | undefined;
-  let renewal: Record<string, unknown> | undefined;
-  for (const field of ['signedTransactionInfo', 'signedRenewalInfo']) {
-    if (data[field] === undefined) continue;
-    if (typeof data[field] !== 'string') return refused(`Invalid ${field}.`);
-    if (field === 'signedTransactionInfo') context = { ...context, ...appStoreLogContext(data[field]) };
-    const nested = await verifyAppStoreTransaction(data[field], settings);
-    if ('reason' in nested) return refused(nested.reason);
-    if (nested.payload.environment !== environment) return refused('The signed environments do not match.');
-    if (field === 'signedTransactionInfo') {
-      if (nested.payload.bundleId !== rules.bundleId) return refused('This purchase is for another app.');
-      transaction = nested.payload;
-    } else { renewal = nested.payload; }
-  }
-  const type = notification.notificationType;
-  const activate = ['SUBSCRIBED', 'DID_RENEW', 'OFFER_REDEEMED', 'DID_RECOVER'].includes(type);
-  const end = ['EXPIRED', 'GRACE_PERIOD_EXPIRED', 'REVOKE', 'REFUND'].includes(type);
-  const refundReversed = type === 'REFUND_REVERSED';
-  const grace = type === 'DID_FAIL_TO_RENEW' && notification.subtype === 'GRACE_PERIOD';
-  const renewStatus = type === 'DID_CHANGE_RENEWAL_STATUS';
-  if (!activate && !end && !refundReversed && !grace && !renewStatus) return json(200, { ok: true });
-  if (!transaction || typeof transaction.originalTransactionId !== 'string' || !transaction.originalTransactionId
-    || typeof transaction.transactionId !== 'string' || !transaction.transactionId
-    || typeof transaction.purchaseDate !== 'number' || !Number.isFinite(transaction.purchaseDate)
-    || typeof transaction.productId !== 'string' || !rules.products.some(prefix => (transaction.productId as string).startsWith(prefix))) {
-    return refused(`Missing ${rules.app.subscription} transaction.`);
-  }
-  if (renewal && renewal.originalTransactionId !== transaction.originalTransactionId) return refused('The signed purchases do not match.');
-  if (grace && (!renewal || renewal.productId !== transaction.productId
-    || renewal.isInBillingRetryPeriod !== true || transaction.revocationDate
-    || typeof renewal.gracePeriodExpiresDate !== 'number' || renewal.gracePeriodExpiresDate <= Date.now())) {
-    return refused('Missing matching current grace proof.');
-  }
-  const expires = end ? Date.now() : activate || refundReversed ? transaction.expiresDate : grace ? renewal?.gracePeriodExpiresDate : undefined;
-  if ((activate || end || refundReversed || grace) && (typeof expires !== 'number' || !Number.isFinite(expires))) return refused('Missing subscription expiry.');
-  if (renewStatus && renewal?.autoRenewStatus !== 0 && renewal?.autoRenewStatus !== 1) return refused('Missing renewal status.');
-  await entitlementIndex(env).deliver({
-    uuid: notification.notificationUUID, original: transaction.originalTransactionId,
-    environment: environment as string, transactionId: transaction.transactionId,
-    purchaseDate: transaction.purchaseDate, signedDate: notification.signedDate,
-    ...(typeof expires === 'number' ? { expires, ended: end, ...(end ? { endReason: type } : {}),
-      ...(refundReversed ? { refundReversed: true } : {}) } : {}),
-    ...(activate || refundReversed ? { product: transaction.productId } : {}),
-    ...(renewStatus ? { willRenew: renewal?.autoRenewStatus === 1 } : {}),
-  });
-  return json(200, { ok: true });
+/// App Store Server Notifications still arrive here (App Store Connect points at the relay);
+/// they go on to the checker unchanged.
+async function forwardAppStoreNotification(request: Request, env: Env): Promise<Response> {
+  const settings = env as unknown as Record<string, unknown>;
+  const url = typeof settings.RELAY_NOTIFICATIONS_URL === 'string' ? settings.RELAY_NOTIFICATIONS_URL : '';
+  const body = await boundedBody(request);
+  if (body == null) return error(400, 'invalid_notification', 'Could not read the notification body.');
+  if (!url) return error(503, 'unavailable', 'Notifications are not configured.');
+  try {
+    // The checker verifies Apple's signature itself; the original bytes go on unchanged.
+    const reply = await fetch(url, { method: 'POST', signal: AbortSignal.timeout(8000),
+      headers: { 'content-type': request.headers.get('content-type') ?? 'application/json' }, body });
+    // Apple retries anything but 200, so the checker's own answer decides.
+    return new Response(null, { status: reply.status === 200 ? 200 : 502 });
+  } catch { return error(502, 'unavailable', 'The checker could not be reached.'); }
 }
 
 export function tunnelRequiredPage(app: AppGatewayConfig | null = APP_GATEWAYS.taupe): Response {
@@ -935,7 +689,7 @@ export default {
     const origin = relayOrigin(env);
     if (!origin) return originUnavailable();
     const url = new URL(request.url);
-    if (url.pathname === '/v1/appstore/notifications' && request.method === 'POST') return appStoreNotification(request, env);
+    if (url.pathname === '/v1/appstore/notifications' && request.method === 'POST') return forwardAppStoreNotification(request, env);
     if (url.pathname === '/health') return json(200, { ok: true, service: 'marginalia-relay', sealed: 1, oauth: 1 });
     if (request.method === 'GET' && url.pathname === '/') return relayHomePage();
     if (request.method === 'GET' && (url.pathname === '/marginalia' || url.pathname === '/marginalia/')) return marginaliaRelayPage(origin);
@@ -1086,183 +840,50 @@ export class Tunnel extends DurableObject<Env> {
     return kinds !== null && kinds.length === 0;
   }
 
-  /// The kinds of data this library's own purchases cover now, or null when the relay isn't
-  /// charging (every kind is open). Each tunnel presents its own proofs.
+  /// The kinds of data this library is covered for now, or null when the relay isn't charging
+  /// (every kind is open). Asked of the checker, and only once this tunnel proved its library.
   async coveredKinds(now = Date.now()): Promise<string[] | null> {
     if ((this.env as unknown as Record<string, string | undefined>).TUNNEL_PAYWALL !== 'on') return null;
     const app = appGateway(await this.ctx.storage.get<string>('app'));
     if (!app?.paid) return null;
-    const kinds = new Set<string>();
-    const own = await this.ctx.storage.get<Entitlement>('entitlement');
-    if (own && own.expires > now) kinds.add(APP_KINDS[app.key]);
-    const coverage = (await this.ctx.storage.get<Record<string, { expires: number }>>('coverage')) ?? {};
-    for (const [kind, value] of Object.entries(coverage)) if (value.expires > now) kinds.add(kind);
-    return [...kinds];
-  }
-
-  private async receiveEntitlement(socket: WebSocket, jws: string, renewalJWS?: string): Promise<void> {
-    const settings = this.env as unknown as Record<string, unknown>;
-    const ownApp = await this.ctx.storage.get<string>('app');
-    const refuse = (reason: string) => socket.send(JSON.stringify({ type: 'entitlement', active: false, reason }));
-    let claimed: Record<string, unknown> = {};
-    try { claimed = JSON.parse(new TextDecoder().decode(fromBase64url(jws.split('.')[1] ?? ''))); } catch { /* verified below */ }
-    // Which app's purchase this is decides the kind it covers; its signature is checked below.
-    const rules = allPurchaseRules(settings).find(candidate => candidate.bundleId === claimed.bundleId)
-      ?? purchaseRules(settings, ownApp);
-    if (!rules) { refuse('This app’s subscription can’t be checked here yet.'); return; }
-    const foreign = rules.app.key !== appGateway(ownApp)?.key;
-    const verified = await verifyAppStoreTransaction(jws, this.env as unknown as Record<string, string | undefined>);
-    if ('payload' in verified) {
-      // A purchase for a library carries its token; only the app's own purchase may predate tokens.
-      const token = verified.payload.appAccountToken;
-      const library = await this.ctx.storage.get<string>('library');
-      if (typeof token === 'string' && token) {
-        if (!library || token.toLowerCase() !== await libraryAccountToken(library)) { refuse('This purchase is for another library.'); return; }
-      } else if (foreign) { refuse('This purchase is not tied to this library.'); return; }
-    }
-    const renewal = renewalJWS === undefined ? undefined
-      : await verifyAppStoreTransaction(renewalJWS, this.env as unknown as Record<string, string | undefined>);
-    const granted = renewal && 'reason' in renewal ? renewal
-      : 'payload' in verified ? tunnelEntitlement(verified.payload, Date.now(), renewal && 'payload' in renewal ? renewal.payload : undefined,
-        { bundleId: rules.bundleId, products: rules.products, subscription: rules.app.subscription }) : verified;
-    if ('reason' in granted) {
-      console.warn('Taupe Tunnel entitlement refused:', { reason: granted.reason, ...appStoreLogContext(jws) });
-      socket.send(JSON.stringify({ type: 'entitlement', active: false, reason: granted.reason }));
-      return;
-    }
-    if (foreign) {
-      // Another app's purchase in this library: it opens that app's kind of data here until it
-      // expires. The device sends it again on each connection; no notifications follow it.
-      const kind = APP_KINDS[rules.app.key];
-      await this.ctx.storage.transaction(async storage => {
-        const coverage = (await storage.get<Record<string, { expires: number; product: string }>>('coverage')) ?? {};
-        coverage[kind] = { expires: granted.expires, product: granted.product };
-        await storage.put('coverage', coverage);
-      });
-      socket.send(JSON.stringify({ type: 'entitlement', active: granted.expires > Date.now(), product: granted.product, expires: granted.expires, kind }));
-      return;
-    }
-    const tunnel = await this.ctx.storage.get<string>('tunnel');
-    const signedDate = Number(('payload' in verified ? verified.payload.signedDate : 0) ?? 0);
-    const usesGrace = 'payload' in verified && Number(verified.payload.expiresDate) <= Date.now();
-    const proofDate = Math.max(signedDate, usesGrace && renewal && 'payload' in renewal ? Number(renewal.payload.signedDate ?? 0) : 0);
-    const accepted = await this.ctx.storage.transaction(async storage => {
-      const current = await storage.get<Entitlement>('entitlement');
-      const sameChain = current?.original === granted.original && current.environment === granted.environment;
-      const order = sameChain && current ? periodOrder(current, granted.transactionId as string, granted.purchaseDate as number) : undefined;
-      if (current && (order === 'older' || (order === 'unknown' && current.transactionId))) return current;
-      const afterLegacyEnd = order === 'unknown' && current?.legacyEndPurchaseDate !== undefined
-        && (granted.purchaseDate as number) > current.legacyEndPurchaseDate;
-      if (current && order === 'unknown' && current.legacyEndPurchaseDate !== undefined && !afterLegacyEnd) return current;
-      // A later signature on the same billed period does not reverse its terminal event.
-      if (current && order === 'same' && current.endedAt !== undefined) return current;
-      // Reconnecting with an older, still-signed receipt must not undo a refund or grace period.
-      const endedAt = current?.endedAt ?? (current && current.notificationDate !== undefined && current.expires <= current.checked ? current.notificationDate : undefined);
-      if (current && sameChain && order !== 'newer' && !afterLegacyEnd && ((endedAt !== undefined && signedDate <= endedAt)
-        || (current.notificationDate !== undefined && proofDate <= current.notificationDate)
-        || (order === 'same' && current.positiveAt !== undefined && proofDate < current.positiveAt)
-        || signedDate < (current.transactionDate ?? 0)
-        || (signedDate <= (current.transactionDate ?? 0) && proofDate < (current.proofDate ?? 0)))) return current;
-      const value: Entitlement = { ...granted, transactionDate: signedDate, proofDate,
-        positiveExpires: granted.expires, positiveAt: proofDate,
-        ...(sameChain ? { willRenew: current.willRenew, renewalStatusDate: current.renewalStatusDate } : {}),
-        ...(sameChain && order !== 'newer' && !afterLegacyEnd ? { notificationDate: current.notificationDate } : {}),
-        // An admitted proof for this exact period updates the access horizon but does not
-        // erase independently delivered refund, reversal, revocation or expiry history.
-        ...(order === 'same' && current ? { endedAt: current.endedAt, endReason: current.endReason,
-          revokedAt: current.revokedAt, expiredAt: current.expiredAt, expiredReason: current.expiredReason,
-          refundAt: current.refundAt, refundReversedAt: current.refundReversedAt,
-          legacyEndTransactionId: current.legacyEndTransactionId, legacyEndPurchaseDate: current.legacyEndPurchaseDate } : {}) };
-      await storage.put<Entitlement>('entitlement', value);
-      return value;
-    });
-    if (tunnel) await entitlementIndex(this.env).register(granted.original, tunnel, granted.environment);
-    socket.send(JSON.stringify({ type: 'entitlement', active: accepted.expires > Date.now(), product: accepted.product, expires: accepted.expires }));
-  }
-
-  /// Internal RPC from the verified App Store notification index; no public HTTP route.
-  async updateEntitlement(update: EntitlementUpdate): Promise<void> {
-    await this.ctx.storage.transaction(async storage => {
-      const current = await storage.get<Entitlement>('entitlement');
-      if (!current || current.original !== update.original || current.environment !== update.environment) return;
-      const order = periodOrder(current, update.transactionId, update.purchaseDate);
-      // Renewal preference and access arrive independently and may be delivered out of order.
-      const latestAccess = Math.max(current.notificationDate ?? 0, current.transactionDate ?? 0,
-        current.proofDate ?? 0, current.positiveAt ?? 0);
-      const status = update.willRenew !== undefined && update.signedDate >= (current.renewalStatusDate ?? 0);
-      if (order === 'same' || order === 'newer') {
-        const newPeriod = order === 'newer';
-        const reason = update.endReason;
-        const priorRevokedAt = newPeriod ? undefined : current.revokedAt ?? (current.endReason === 'REVOKE' ? current.endedAt : undefined);
-        const priorExpiredAt = newPeriod ? undefined : current.expiredAt
-          ?? (current.endReason === 'EXPIRED' || current.endReason === 'GRACE_PERIOD_EXPIRED' ? current.endedAt : undefined);
-        const priorRefundAt = newPeriod ? undefined : current.refundAt ?? (current.endReason === 'REFUND' ? current.endedAt : undefined);
-        const priorReversedAt = newPeriod ? undefined : current.refundReversedAt;
-        // A revocation is independent of a refund. It must survive a later refund reversal,
-        // even when its notification arrives after that reversal or shares a signed date.
-        const access = update.expires !== undefined && (newPeriod
-          || reason === 'REVOKE' && update.signedDate >= (priorRevokedAt ?? 0)
-          || reason === 'REFUND' && update.signedDate >= (priorRefundAt ?? 0)
-          || update.refundReversed === true && update.signedDate >= (priorReversedAt ?? 0)
-          || (reason === 'EXPIRED' || reason === 'GRACE_PERIOD_EXPIRED') && update.signedDate >= latestAccess
-          || !update.ended && !update.refundReversed && current.endedAt === undefined && update.signedDate > latestAccess);
-        if (!access && !status) return;
-        let value: Entitlement = { ...current, checked: Date.now() };
-        if (access) {
-          const revokedAt = reason === 'REVOKE' ? update.signedDate : priorRevokedAt;
-          const expiredAt = reason === 'EXPIRED' || reason === 'GRACE_PERIOD_EXPIRED' ? update.signedDate : priorExpiredAt;
-          const expiredReason = reason === 'EXPIRED' || reason === 'GRACE_PERIOD_EXPIRED' ? reason : newPeriod ? undefined : current.expiredReason;
-          const refundAt = reason === 'REFUND' ? update.signedDate : priorRefundAt;
-          const refundReversedAt = update.refundReversed ? update.signedDate : priorReversedAt;
-          const refundActive = refundAt !== undefined && (refundReversedAt === undefined || refundAt >= refundReversedAt);
-          const endedAt = revokedAt ?? expiredAt ?? (refundActive ? refundAt : undefined);
-          const endReason = revokedAt !== undefined ? 'REVOKE' : expiredAt !== undefined ? expiredReason : refundActive ? 'REFUND' : undefined;
-          // Positive proof is independent of terminal notifications. Capping effective
-          // access for a refund must not destroy an earlier verified grace horizon.
-          let positiveExpires = newPeriod ? undefined : current.positiveExpires;
-          let positiveAt = newPeriod ? undefined : current.positiveAt;
-          if (!update.ended && (newPeriod || !update.refundReversed || positiveExpires === undefined)) {
-            positiveExpires = update.expires;
-            positiveAt = update.signedDate;
-          }
-          const horizon = positiveExpires ?? update.expires as number;
-          value = {
-            ...value, expires: endedAt === undefined ? horizon : Math.min(horizon, Date.now()),
-            notificationDate: newPeriod ? update.signedDate : Math.max(current.notificationDate ?? 0, update.signedDate),
-            endedAt, endReason, revokedAt, expiredAt, expiredReason, refundAt, refundReversedAt,
-            positiveExpires, positiveAt,
-            ...(update.product !== undefined ? { product: update.product } : {}),
-            ...(newPeriod ? { transactionId: update.transactionId, purchaseDate: update.purchaseDate,
-              transactionDate: undefined, proofDate: undefined, legacyEndTransactionId: undefined, legacyEndPurchaseDate: undefined } : {}),
-          };
-        }
-        if (status) value = { ...value, willRenew: update.willRenew, renewalStatusDate: update.signedDate };
-        await storage.put<Entitlement>('entitlement', value);
-        return;
+    const library = await this.ctx.storage.get<string>('library');
+    if (!library || await this.ctx.storage.get<string>('provenLibrary') !== library) return [];
+    const kinds: string[] = [];
+    for (const kind of ['*', ...Object.values(APP_KINDS)]) {
+      const key = `check:${kind}`;
+      let cached = await this.ctx.storage.get<{ covered: boolean; until: number }>(key);
+      if (!cached || cached.until <= now) {
+        const answer = await askChecker(this.env as unknown as Record<string, unknown>, library, kind);
+        const covered = Boolean(answer?.covered);
+        cached = { covered, until: covered ? Math.min(answer?.until ?? now + CHECK_COVERED_MS, now + CHECK_COVERED_MS) : now + CHECK_REFUSED_MS };
+        await this.ctx.storage.put(key, cached);
       }
-      const legacyAccess = order === 'unknown' && !current.transactionId && (
-        update.ended === true && (current.legacyEndPurchaseDate === undefined || update.purchaseDate >= current.legacyEndPurchaseDate)
-        // A legacy active record has no period identity. A signed renewal alone cannot
-        // prove whether it predates that record; wait for a device proof or a known end.
-        || update.ended !== true && current.legacyEndPurchaseDate !== undefined
-          && update.purchaseDate > current.legacyEndPurchaseDate);
-      const access = update.expires !== undefined && legacyAccess;
-      if (!access && !status) return;
-      const ambiguousLegacyEnd = access && update.ended === true;
-      const changedPeriod = access && !ambiguousLegacyEnd;
-      await storage.put<Entitlement>('entitlement', {
-        ...current, checked: Date.now(),
-        ...(access ? { expires: update.expires as number, notificationDate: update.signedDate, endedAt: update.ended ? update.signedDate : undefined,
-          endReason: update.ended ? update.endReason : undefined,
-          ...(update.product !== undefined ? { product: update.product } : {}) } : {}),
-        ...(changedPeriod ? { transactionId: update.transactionId, purchaseDate: update.purchaseDate,
-          transactionDate: undefined, proofDate: undefined, legacyEndTransactionId: undefined, legacyEndPurchaseDate: undefined,
-          revokedAt: undefined, expiredAt: undefined, expiredReason: undefined, refundAt: undefined, refundReversedAt: undefined,
-          positiveExpires: update.expires, positiveAt: update.signedDate } : {}),
-        ...(ambiguousLegacyEnd ? { legacyEndTransactionId: update.transactionId, legacyEndPurchaseDate: update.purchaseDate } : {}),
-        ...(status ? { willRenew: update.willRenew, renewalStatusDate: update.signedDate } : {}),
-      });
-    });
+      if (!cached.covered) continue;
+      if (kind === '*') return Object.values(APP_KINDS);
+      kinds.push(kind);
+    }
+    return kinds;
+  }
+
+  /// The device's purchase proofs, from its library. The checker verifies and remembers them; the
+  /// relay keeps none. Accepted proofs for the claimed library prove this tunnel's claim to it.
+  private async receiveEntitlement(socket: WebSocket, proofs: PurchaseProof[]): Promise<void> {
+    const library = await this.ctx.storage.get<string>('library');
+    const app = appGateway(await this.ctx.storage.get<string>('app'));
+    if (!library || !app) {
+      socket.send(JSON.stringify({ type: 'entitlement', active: false, reason: 'This device has not named its library.' }));
+      return;
+    }
+    const answer = await askChecker(this.env as unknown as Record<string, unknown>, library, APP_KINDS[app.key], proofs);
+    if (!answer) {
+      socket.send(JSON.stringify({ type: 'entitlement', active: false, reason: 'Purchases can’t be checked right now.' }));
+      return;
+    }
+    if ((answer.accepted ?? 0) > 0) await this.ctx.storage.put('provenLibrary', library);
+    // What the checker knows now may have changed: ask again on the next request.
+    const cached = await this.ctx.storage.list({ prefix: 'check:' });
+    if (cached.size) await this.ctx.storage.delete([...cached.keys()]);
+    socket.send(JSON.stringify({ type: 'entitlement', active: answer.covered, by: answer.by, until: answer.until, accepted: answer.accepted ?? 0 }));
   }
 
   /// The free, read-only web view's daily allowance for a Taupe library without Taupe Tunnel.
@@ -1950,20 +1571,17 @@ poll();
       }
       // Several proofs from the library may come in one frame: separated by single spaces, each a
       // transaction JWS optionally followed by `~` and its renewal JWS (a compact JWS has neither).
-      const proofs = reply.jws.split(' ').filter(Boolean).slice(0, 8);
-      if (proofs.length === 1 && !proofs[0].includes('~')) {
-        if (proofs[0].length >= 20_000) { socket.send(JSON.stringify({ type: 'entitlement', active: false, reason: 'Invalid proof.' })); return; }
-        await this.receiveEntitlement(socket, proofs[0], reply.renewalJWS);
-        return;
-      }
-      for (const proof of proofs) {
+      const proofs: PurchaseProof[] = [];
+      for (const proof of reply.jws.split(' ').filter(Boolean).slice(0, 8)) {
         const [transaction, renewal, extra] = proof.split('~');
         if (extra !== undefined || !transaction || transaction.length >= 20_000 || (renewal !== undefined && (!renewal || renewal.length >= 20_000))) {
           socket.send(JSON.stringify({ type: 'entitlement', active: false, reason: 'Invalid proof.' }));
-          continue;
+          return;
         }
-        await this.receiveEntitlement(socket, transaction, renewal);
+        proofs.push({ store: 'appstore', signedTransaction: transaction, ...(renewal ? { signedRenewal: renewal } : {}) });
       }
+      if (proofs.length === 1 && typeof reply.renewalJWS === 'string') proofs[0].signedRenewal = reply.renewalJWS;
+      await this.receiveEntitlement(socket, proofs);
       return;
     }
     if (reply.type === 'push-token' && reply.token && /^[a-f0-9]{64,200}$/.test(reply.token)) {
@@ -2151,28 +1769,8 @@ const TAUPE_TOOLS: Record<string, ToolAnnotations> = Object.fromEntries([
 export interface AppGatewayConfig {
   key: string; brand: string; relayName: string; codeSteps: string; removeWhere: string; devices: string; scopes: string[];
   resourceName: string; tools: Record<string, ToolAnnotations> | null; instructions: string; paid: boolean;
-  /// What the subscription is called, where to buy it, and the App Store purchases that grant it.
-  /// Only Taupe's are built in; the operator names the others in `APP_PURCHASES` once they exist.
-  subscription: string; subscribeSteps: string; bundleId: string | null; products: string[];
-}
-export interface PurchaseRules { app: AppGatewayConfig; bundleId: string; products: string[] }
-/// The purchases that grant an app's subscription: built in for Taupe, from `APP_PURCHASES`
-/// (JSON, `{"sepia":{"bundleId":"…","products":["prefix."]}}`) for the rest.
-export function purchaseRules(settings: Record<string, unknown>, key: unknown): PurchaseRules | null {
-  const app = appGateway(key);
-  if (!app) return null;
-  let configured: unknown;
-  try {
-    const raw = settings.APP_PURCHASES;
-    configured = (typeof raw === 'string' ? JSON.parse(raw) : raw as Record<string, unknown> | undefined)?.[app.key];
-  } catch { configured = undefined; }
-  const entry = configured as { bundleId?: unknown; products?: unknown } | undefined;
-  const bundleId = typeof entry?.bundleId === 'string' ? entry.bundleId : app.bundleId;
-  const products = Array.isArray(entry?.products) ? entry.products.filter((p): p is string => typeof p === 'string' && p.length > 0) : app.products;
-  return bundleId && products.length ? { app, bundleId, products } : null;
-}
-function allPurchaseRules(settings: Record<string, unknown>): PurchaseRules[] {
-  return Object.keys(APP_GATEWAYS).map(key => purchaseRules(settings, key)).filter((rules): rules is PurchaseRules => rules !== null);
+  /// What the subscription is called and where to buy it.
+  subscription: string; subscribeSteps: string;
 }
 /// The kind of data each app's purchase covers (Mike, 5 December 2026: "App buys access for
 /// certain type of data and rented home gets full library").
@@ -2380,17 +1978,16 @@ export class Gateway extends Tunnel {
 export const APP_GATEWAYS: Record<string, AppGatewayConfig> = {
   taupe: { key: 'taupe', brand: 'Taupe', relayName: 'Taupe Tunnel', codeSteps: TAUPE_CODE_STEPS, removeWhere: 'Agents', devices: 'Mac, iPhone or iPad',
     scopes: ['library.read', 'library.text'], resourceName: 'Taupe podcast library', tools: TAUPE_TOOLS, instructions: TAUPE_INSTRUCTIONS, paid: true,
-    subscription: 'Taupe Tunnel', subscribeSteps: 'In Taupe, open <b>Settings</b> → <b>Agents</b> → <b>Taupe Tunnel</b> to subscribe',
-    bundleId: TAUPE_BUNDLE_ID, products: [TUNNEL_PRODUCT_PREFIX] },
+    subscription: 'Taupe Tunnel', subscribeSteps: 'In Taupe, open <b>Settings</b> → <b>Agents</b> → <b>Taupe Tunnel</b> to subscribe' },
   sepia: { key: 'sepia', brand: 'Sepia', relayName: 'Ligature', codeSteps: chatAppsSteps('Sepia'), removeWhere: 'Settings › Access', devices: 'iPhone',
     scopes: ['library.read', 'library.propose'], resourceName: 'Sepia library', tools: null, instructions: appInstructions('Sepia', 'book library and reading journal'), paid: true,
-    subscription: 'a Sepia subscription', subscribeSteps: 'In Sepia, open <b>Settings</b> → <b>Access</b> to subscribe', bundleId: null, products: [] },
+    subscription: 'a Sepia subscription', subscribeSteps: 'In Sepia, open <b>Settings</b> → <b>Access</b> to subscribe' },
   tawny: { key: 'tawny', brand: 'Tawny', relayName: 'Ligature', codeSteps: chatAppsSteps('Tawny'), removeWhere: 'Settings › Access', devices: 'iPhone',
     scopes: ['library.read', 'library.propose'], resourceName: 'Tawny library', tools: null, instructions: appInstructions('Tawny', 'read-later library'), paid: true,
-    subscription: 'a Tawny subscription', subscribeSteps: 'In Tawny, open <b>Settings</b> → <b>Access</b> to subscribe', bundleId: null, products: [] },
+    subscription: 'a Tawny subscription', subscribeSteps: 'In Tawny, open <b>Settings</b> → <b>Access</b> to subscribe' },
   fawn: { key: 'fawn', brand: 'Fawn', relayName: 'Ligature', codeSteps: chatAppsSteps('Fawn'), removeWhere: 'Settings › Access', devices: 'iPhone',
     scopes: ['library.read', 'library.propose'], resourceName: 'Fawn library', tools: null, instructions: appInstructions('Fawn', 'notes workspace'), paid: true,
-    subscription: 'a Fawn subscription', subscribeSteps: 'In Fawn, open <b>Settings</b> → <b>Access</b> to subscribe', bundleId: null, products: [] },
+    subscription: 'a Fawn subscription', subscribeSteps: 'In Fawn, open <b>Settings</b> → <b>Access</b> to subscribe' },
 };
 export function appGateway(key: unknown): AppGatewayConfig | null {
   return typeof key === 'string' && Object.hasOwn(APP_GATEWAYS, key) ? APP_GATEWAYS[key] : null;
