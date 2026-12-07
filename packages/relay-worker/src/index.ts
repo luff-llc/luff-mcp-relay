@@ -42,8 +42,8 @@ interface DeviceMessage {
   topic?: string;
   jws?: string;
   renewalJWS?: string;
-  /// A member-signed statement naming this tunnel, for a library with no purchase to prove it by.
-  membership?: string;
+  /// A member-signed Colophon call naming this tunnel, for a library with no purchase to prove it by.
+  membership?: { headers?: unknown; body?: unknown };
 }
 interface RelayRequestEnvelope {
   id: number;
@@ -633,9 +633,24 @@ export interface PurchaseProof { store: 'appstore'; signedTransaction: string; s
 /// One question to the checker. Null when it can't be reached or answers nonsense: the relay
 /// then treats the kind as not covered (fail closed).
 /// Proof that the device belongs to the library without a purchase (a library covered only by a
-/// rented home has none): a statement signed by a member key of the library, naming this tunnel.
-/// The relay can't check it; the checker verifies it against the library's access list.
-export interface MembershipProof { tunnel: string; statement: string }
+/// rented home has none): a Colophon signed call by a member key of the library (purpose
+/// "colophon.membership", for the checker's POST /api/paid/v1/membership with body
+/// {library, tunnel}). The relay can't verify the signature; it checks that the body names this
+/// tunnel and library, and the checker verifies the call against the library's access list.
+export interface MembershipProof { tunnel: string; headers: Record<string, string>; body: string }
+
+/// The device's membership call, if well formed and naming this tunnel and library.
+export function membershipFor(value: unknown, tunnel: string | undefined, library: string | undefined): MembershipProof | undefined {
+  if (!tunnel || !library || !value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const { headers, body } = value as { headers?: unknown; body?: unknown };
+  if (typeof body !== 'string' || body.length > 4_000 || !headers || typeof headers !== 'object' || Array.isArray(headers)) return undefined;
+  const entries = Object.entries(headers as Record<string, unknown>);
+  if (entries.length === 0 || entries.length > 24 || entries.some(([name, item]) => typeof item !== 'string' || name.length > 100 || item.length > 4_000)) return undefined;
+  let named: { library?: unknown; tunnel?: unknown };
+  try { named = JSON.parse(body); } catch { return undefined; }
+  if (!named || named.tunnel !== tunnel || named.library !== library) return undefined;
+  return { tunnel, headers: headers as Record<string, string>, body };
+}
 
 export async function askChecker(settings: Record<string, unknown>, library: string, kind: string, proofs: PurchaseProof[] = [], membership?: MembershipProof): Promise<CheckAnswer | null> {
   const url = typeof settings.RELAY_CHECK_URL === 'string' ? settings.RELAY_CHECK_URL : '';
@@ -874,15 +889,18 @@ export class Tunnel extends DurableObject<Env> {
 
   /// The device's purchase proofs, from its library. The checker verifies and remembers them; the
   /// relay keeps none. Accepted proofs for the claimed library prove this tunnel's claim to it.
-  private async receiveEntitlement(socket: WebSocket, proofs: PurchaseProof[], statement?: string): Promise<void> {
+  private async receiveEntitlement(socket: WebSocket, proofs: PurchaseProof[], call?: unknown): Promise<void> {
     const library = await this.ctx.storage.get<string>('library');
     const app = appGateway(await this.ctx.storage.get<string>('app'));
     if (!library || !app) {
       socket.send(JSON.stringify({ type: 'entitlement', active: false, reason: 'This device has not named its library.' }));
       return;
     }
-    const tunnel = await this.ctx.storage.get<string>('tunnel');
-    const membership = statement && tunnel ? { tunnel, statement } : undefined;
+    const membership = membershipFor(call, await this.ctx.storage.get<string>('tunnel'), library);
+    if (call !== undefined && !membership && !proofs.length) {
+      socket.send(JSON.stringify({ type: 'entitlement', active: false, reason: 'This membership proof is not for this tunnel and library.' }));
+      return;
+    }
     const answer = await askChecker(this.env as unknown as Record<string, unknown>, library, APP_KINDS[app.key], proofs, membership);
     if (!answer) {
       socket.send(JSON.stringify({ type: 'entitlement', active: false, reason: 'Purchases can’t be checked right now.' }));
@@ -1573,7 +1591,7 @@ poll();
       await this.maybeRunHostedAgent();
       return;
     }
-    const membership = typeof reply.membership === 'string' && reply.membership.length > 0 && reply.membership.length < 8_000 ? reply.membership : undefined;
+    const membership = reply.membership && typeof reply.membership === 'object' ? reply.membership : undefined;
     if (reply.type === 'entitlement' && ((typeof reply.jws === 'string' && reply.jws.length < 20_000 * 8) || (reply.jws === undefined && membership))) {
       if (reply.renewalJWS !== undefined && (typeof reply.renewalJWS !== 'string' || reply.renewalJWS.length >= 20_000)) {
         socket.send(JSON.stringify({ type: 'entitlement', active: false, reason: 'Invalid renewal proof.' }));

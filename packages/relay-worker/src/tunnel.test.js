@@ -199,25 +199,33 @@ test('without Taupe Tunnel, plain agent routes are refused and the sealed web vi
   assert.equal(allowed.status, 503, 'within the allowance it goes on to the (absent) device');
 });
 
-test('a rented home with no purchase proves its library with a member-signed statement, which the checker verifies', async () => {
+test('a rented home with no purchase proves its library with a member-signed call, which the checker verifies', async () => {
   const calls = [];
+  const callHeaders = { 'colophon-signature': 'sig-by-member', 'colophon-key': 'member-key' };
   globalThis.fetch = async (url, init) => {
     const body = JSON.parse(init.body);
     calls.push(body);
-    const accepted = body.membership?.statement === 'signed-by-member-of-lib-1' && body.membership.tunnel === id ? 1 : 0;
+    const accepted = body.membership?.headers['colophon-signature'] === 'sig-by-member' && JSON.parse(body.membership.body).tunnel === body.membership.tunnel ? 1 : 0;
     const covered = body.kind === '*';
     return Response.json({ covered, by: covered ? 'home' : null, until: covered ? now + 86_400_000 : null, accepted });
   };
   const { tunnel, store } = tunnelWith({ TUNNEL_PAYWALL: 'on', ...CHECK }, { app: 'sepia', library: 'lib-1', tunnel: id });
   assert.deepEqual(await tunnel.coveredKinds(), []);
   const socket = sent();
-  await tunnel.webSocketMessage(socket, JSON.stringify({ type: 'entitlement', membership: 'signed-by-member-of-lib-1' }));
-  assert.deepEqual(calls.at(-1), { library: 'lib-1', kind: 'books', membership: { tunnel: id, statement: 'signed-by-member-of-lib-1' } });
+  const body = JSON.stringify({ library: 'lib-1', tunnel: id });
+  await tunnel.webSocketMessage(socket, JSON.stringify({ type: 'entitlement', membership: { headers: callHeaders, body } }));
+  assert.deepEqual(calls.at(-1), { library: 'lib-1', kind: 'books', membership: { tunnel: id, headers: callHeaders, body } });
   assert.equal(socket.messages.at(-1).accepted, 1);
   assert.equal(store.get('provenLibrary'), 'lib-1');
   assert.deepEqual(await tunnel.coveredKinds(), ['podcasts', 'books', 'saved', 'notes']);
 
+  // A call naming another tunnel or library never reaches the checker.
   const other = tunnelWith({ TUNNEL_PAYWALL: 'on', ...CHECK }, { app: 'sepia', library: 'lib-1', tunnel: 'c'.repeat(32) });
-  await other.tunnel.webSocketMessage(sent(), JSON.stringify({ type: 'entitlement', membership: 'signed-by-member-of-lib-1' }));
-  assert.equal(other.store.get('provenLibrary'), undefined, 'a statement for another tunnel proves nothing here');
+  const before = calls.length;
+  const refused = sent();
+  await other.tunnel.webSocketMessage(refused, JSON.stringify({ type: 'entitlement', membership: { headers: callHeaders, body } }));
+  await other.tunnel.webSocketMessage(refused, JSON.stringify({ type: 'entitlement', membership: { headers: callHeaders, body: JSON.stringify({ library: 'lib-2', tunnel: 'c'.repeat(32) }) } }));
+  assert.equal(calls.length, before);
+  assert.equal(refused.messages.at(-1).reason, 'This membership proof is not for this tunnel and library.');
+  assert.equal(other.store.get('provenLibrary'), undefined);
 });
