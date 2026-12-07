@@ -2,6 +2,10 @@
 
 ## Unreleased developer preview
 
+- A library covered only by a rented home can prove itself to the relay with a member-signed
+  Colophon call (`membership: {headers, body}` in the `entitlement` frame, body `{library, tunnel}`).
+  The relay checks the body names this tunnel and library and passes `{tunnel, headers, body}` to
+  the checker, which verifies the signature.
 - The paywall asks LUFF's checker (`RELAY_CHECK_URL`, `RELAY_CHECK_TOKEN`) by library and kind,
   passing on the device's proofs; the relay's own App Store verifier, its notification
   handling and the entitlement index are gone (notifications are forwarded to
