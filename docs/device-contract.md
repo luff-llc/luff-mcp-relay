@@ -13,6 +13,11 @@ upstream adapter bundled. The synthetic demo is not a production device server.
    An app's device adds `"app":"<key>"` to `ready` (`taupe`, `sepia`, `tawny` or
    `fawn`); the library is then that app's for good (the first app named keeps it)
    and answers chat apps only at `/<key>/mcp`. Each app keeps its own tunnel secret.
+   The connect request carries `X-Colophon-Library: <library ID>`. One `entitlement` frame
+   carries the purchase proofs from the library's `library.purchases` records: `jws` holds them
+   separated by single spaces, each a transaction JWS optionally followed by `~` and its
+   renewal JWS (at most 8). The relay passes them to LUFF's checker and answers once.
+   `library.purchases` tools are never forwarded to chat apps.
 4. Receive `{id, method, path, headers, body}` envelopes. `body` is base64 bytes.
    Reply with matching `id`, HTTP `status`, `contentType` and base64 `body`.
 5. `/sealed` uses X25519 and HKDF-SHA256, salt `ephemeralPublic || devicePublic`,
@@ -49,7 +54,7 @@ Per-tunnel/device surfaces have different policy and still require device checks
 | `{"type":"push-token","token":"<hex>","environment":"production"\|"development","topic":"<bundle ID>"}` | nothing | `topic` is kept only when the operator lists it in `APNS_TOPICS`; otherwise `APNS_TOPIC` applies. |
 | `{"type":"push-test"}` | `{"type":"push-test","sent":true}` or `{"type":"push-test","reason":…}` | A silent push to this device only. |
 | `{"type":"usage"}` | `{"type":"usage",…,"wake":true\|false}` | `wake` says whether this device can be woken. |
-| `{"type":"entitlement","jws":"<App Store signed transaction>","renewalJWS":"<optional signed renewal>"}` | `{"type":"entitlement","active":true,"product":…,"expires":<ms>}` or `{"active":false,"reason":…}` | Taupe Tunnel. Only App Store proofs are verified; a Google Play proof gets no answer today. |
+| `{"type":"entitlement","jws":"<proof> <proof>…"}` (a proof is `tx` or `tx~renewal`; `renewalJWS` still works with one proof) | `{"type":"entitlement","active":bool,"by":"app"\|"home"\|null,"until":<ms>\|null,"accepted":<n>}` or `{"active":false,"reason":…}` | `active` is whether the library is covered for this app's kind; `accepted` how many proofs the checker accepted for this library. Google Play proofs are not passed on yet. |
 
 Queued writes need durable device command-ID deduplication, including across
 restarts. Lost replies do not prove execution failed.
