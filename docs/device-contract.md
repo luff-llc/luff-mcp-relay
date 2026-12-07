@@ -17,6 +17,11 @@ upstream adapter bundled. The synthetic demo is not a production device server.
    carries the purchase proofs from the library's `library.purchases` records: `jws` holds them
    separated by single spaces, each a transaction JWS optionally followed by `~` and its
    renewal JWS (at most 8). The relay passes them to LUFF's checker and answers once.
+   A library with no purchase (covered only by a rented home) proves itself with
+   `"membership":"<statement>"` in the same frame (with or without `jws`): a statement signed by
+   one of the library's member keys that names this tunnel. The relay passes it to the checker as
+   `membership: {tunnel, statement}`, and the checker verifies it against the library's access
+   list. The statement's format belongs to Colophon and the checker.
    `library.purchases` tools are never forwarded to chat apps.
 4. Receive `{id, method, path, headers, body}` envelopes. `body` is base64 bytes.
    Reply with matching `id`, HTTP `status`, `contentType` and base64 `body`.

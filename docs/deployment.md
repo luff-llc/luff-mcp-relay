@@ -89,8 +89,8 @@ answer; the checker matches a purchase's `appAccountToken`, the first 16 bytes o
 SHA-256(`luff-library:` + library ID) as a UUID). A covered answer is kept until its end or
 an hour, a refusal five minutes; an unreachable checker means not covered. While the relay
 charges, a path lists and calls only tools whose namespace is a covered kind (`library__`
-tools always; `library.purchases` tools never). A library with only a rented home can't
-prove its claim yet and stays closed on the relay.
+tools always; `library.purchases` tools never). A library with only a rented home proves its claim
+with a member-signed statement naming the tunnel (`membership`), which the checker verifies.
 
 App Store Server Notifications (Version 2) that arrive at `/v1/appstore/notifications` go
 on unchanged to `RELAY_NOTIFICATIONS_URL`. The `ENTITLEMENT_INDEX` binding and the empty

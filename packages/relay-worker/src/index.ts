@@ -42,6 +42,8 @@ interface DeviceMessage {
   topic?: string;
   jws?: string;
   renewalJWS?: string;
+  /// A member-signed statement naming this tunnel, for a library with no purchase to prove it by.
+  membership?: string;
 }
 interface RelayRequestEnvelope {
   id: number;
@@ -630,7 +632,12 @@ export interface PurchaseProof { store: 'appstore'; signedTransaction: string; s
 
 /// One question to the checker. Null when it can't be reached or answers nonsense: the relay
 /// then treats the kind as not covered (fail closed).
-export async function askChecker(settings: Record<string, unknown>, library: string, kind: string, proofs: PurchaseProof[] = []): Promise<CheckAnswer | null> {
+/// Proof that the device belongs to the library without a purchase (a library covered only by a
+/// rented home has none): a statement signed by a member key of the library, naming this tunnel.
+/// The relay can't check it; the checker verifies it against the library's access list.
+export interface MembershipProof { tunnel: string; statement: string }
+
+export async function askChecker(settings: Record<string, unknown>, library: string, kind: string, proofs: PurchaseProof[] = [], membership?: MembershipProof): Promise<CheckAnswer | null> {
   const url = typeof settings.RELAY_CHECK_URL === 'string' ? settings.RELAY_CHECK_URL : '';
   const token = typeof settings.RELAY_CHECK_TOKEN === 'string' ? settings.RELAY_CHECK_TOKEN : '';
   if (!url || !token) return null;
@@ -638,7 +645,7 @@ export async function askChecker(settings: Record<string, unknown>, library: str
     const response = await fetch(url, {
       method: 'POST', signal: AbortSignal.timeout(8000),
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ library, kind, ...(proofs.length ? { proofs } : {}) }),
+      body: JSON.stringify({ library, kind, ...(proofs.length ? { proofs } : {}), ...(membership ? { membership } : {}) }),
     });
     if (response.status !== 200) return null;
     const answer = await response.json() as Record<string, unknown>;
@@ -867,14 +874,16 @@ export class Tunnel extends DurableObject<Env> {
 
   /// The device's purchase proofs, from its library. The checker verifies and remembers them; the
   /// relay keeps none. Accepted proofs for the claimed library prove this tunnel's claim to it.
-  private async receiveEntitlement(socket: WebSocket, proofs: PurchaseProof[]): Promise<void> {
+  private async receiveEntitlement(socket: WebSocket, proofs: PurchaseProof[], statement?: string): Promise<void> {
     const library = await this.ctx.storage.get<string>('library');
     const app = appGateway(await this.ctx.storage.get<string>('app'));
     if (!library || !app) {
       socket.send(JSON.stringify({ type: 'entitlement', active: false, reason: 'This device has not named its library.' }));
       return;
     }
-    const answer = await askChecker(this.env as unknown as Record<string, unknown>, library, APP_KINDS[app.key], proofs);
+    const tunnel = await this.ctx.storage.get<string>('tunnel');
+    const membership = statement && tunnel ? { tunnel, statement } : undefined;
+    const answer = await askChecker(this.env as unknown as Record<string, unknown>, library, APP_KINDS[app.key], proofs, membership);
     if (!answer) {
       socket.send(JSON.stringify({ type: 'entitlement', active: false, reason: 'Purchases can’t be checked right now.' }));
       return;
@@ -1564,7 +1573,8 @@ poll();
       await this.maybeRunHostedAgent();
       return;
     }
-    if (reply.type === 'entitlement' && typeof reply.jws === 'string' && reply.jws.length < 20_000 * 8) {
+    const membership = typeof reply.membership === 'string' && reply.membership.length > 0 && reply.membership.length < 8_000 ? reply.membership : undefined;
+    if (reply.type === 'entitlement' && ((typeof reply.jws === 'string' && reply.jws.length < 20_000 * 8) || (reply.jws === undefined && membership))) {
       if (reply.renewalJWS !== undefined && (typeof reply.renewalJWS !== 'string' || reply.renewalJWS.length >= 20_000)) {
         socket.send(JSON.stringify({ type: 'entitlement', active: false, reason: 'Invalid renewal proof.' }));
         return;
@@ -1572,7 +1582,7 @@ poll();
       // Several proofs from the library may come in one frame: separated by single spaces, each a
       // transaction JWS optionally followed by `~` and its renewal JWS (a compact JWS has neither).
       const proofs: PurchaseProof[] = [];
-      for (const proof of reply.jws.split(' ').filter(Boolean).slice(0, 8)) {
+      for (const proof of (reply.jws ?? '').split(' ').filter(Boolean).slice(0, 8)) {
         const [transaction, renewal, extra] = proof.split('~');
         if (extra !== undefined || !transaction || transaction.length >= 20_000 || (renewal !== undefined && (!renewal || renewal.length >= 20_000))) {
           socket.send(JSON.stringify({ type: 'entitlement', active: false, reason: 'Invalid proof.' }));
@@ -1581,7 +1591,8 @@ poll();
         proofs.push({ store: 'appstore', signedTransaction: transaction, ...(renewal ? { signedRenewal: renewal } : {}) });
       }
       if (proofs.length === 1 && typeof reply.renewalJWS === 'string') proofs[0].signedRenewal = reply.renewalJWS;
-      await this.receiveEntitlement(socket, proofs);
+      // A membership proof (its own field) proves the library for a rented home with no purchase.
+      await this.receiveEntitlement(socket, proofs, membership);
       return;
     }
     if (reply.type === 'push-token' && reply.token && /^[a-f0-9]{64,200}$/.test(reply.token)) {
