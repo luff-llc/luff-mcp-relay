@@ -5,6 +5,8 @@ workers_dev = true
 
 [vars]
 RELAY_ORIGIN = "http://localhost:8787"
+# Local development only: serve every library without asking the checker. Never set on a hosted relay.
+RELAY_FREE = "development"
 
 [[durable_objects.bindings]]
 name = "TUNNELS"

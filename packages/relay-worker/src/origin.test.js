@@ -5,7 +5,7 @@ import test from 'node:test';
 import ts from 'typescript';
 
 // Settings like a deployment that serves Taupe and an older reader app: one origin, two wake topics, Taupe on scoped keys.
-globalThis.RELAY_TEST_DEFAULTS = { RELAY_ORIGIN: 'https://relay.example', APNS_TOPICS: 'org.marginalia.reader,org.luff.taupe', APNS_SCOPED_TOPICS: 'org.luff.taupe' };
+globalThis.RELAY_TEST_DEFAULTS = { RELAY_ORIGIN: 'https://relay.example', RELAY_FREE: 'development', APNS_TOPICS: 'org.marginalia.reader,org.luff.taupe', APNS_SCOPED_TOPICS: 'org.luff.taupe' };
 
 globalThis.WebSocketRequestResponsePair = class {};
 const source = await readFile(new URL('./index.ts', import.meta.url), 'utf8');

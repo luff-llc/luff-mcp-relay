@@ -16,7 +16,10 @@ upstream adapter bundled. The synthetic demo is not a production device server.
    The connect request carries `X-Colophon-Library: <library ID>`. One `entitlement` frame
    carries the purchase proofs from the library's `library.purchases` records: `jws` holds them
    separated by single spaces, each a transaction JWS optionally followed by `~` and its
-   renewal JWS (at most 8). The relay passes them to LUFF's checker and answers once.
+   renewal JWS; or `proofs` holds them typed: `{"store":"appstore","signedTransaction",
+   "signedRenewal"?}` or `{"store":"play","packageName","productId","purchaseToken"}` (Google
+   Play). At most 4 count (the checker's limit), newest first. The relay passes them to LUFF's
+   checker and answers once.
    A library with no purchase (covered only by a rented home) proves itself with
    `"membership":{"headers":{...},"body":"..."}` in the same frame (with or without `jws`): a
    Colophon signed call by one of the library's member keys (purpose `colophon.membership`, for
@@ -27,6 +30,16 @@ upstream adapter bundled. The synthetic demo is not a production device server.
    against the library's access list. A call naming another tunnel or library is refused without
    asking the checker.
    `library.purchases` tools are never forwarded to chat apps.
+   After every `ready` and every proof the relay says where the library stands:
+   `{"type":"entitlement","active":bool,"code":…,"by":"app"|"home"|null,"until":<ms>|null,"kinds":[…],"checker"?}`.
+   `code` is stable: `covered`, `notCovered` (nothing pays), `otherKind` (paid for other kinds of
+   data, listed in `kinds`, not this app's), `unchecked` (the checker can't be reached),
+   `unnamed` (no `X-Colophon-Library`), `badProof` (a proof the relay couldn't read) or `free` (a
+   development relay). `checker`, present while the library is not yet proven, is the origin a
+   membership proof is signed for. A device that names no app (the `colophon` CLI) is charged
+   like any other: it proves its library with a membership proof.
+   A refused chat-app key may answer 401 with `{"error":{"code":"ended","ends":<ms>}}` or
+   `{"error":{"code":"revoked"}}`; the relay tells the chat app which, with the date.
 4. Receive `{id, method, path, headers, body}` envelopes. `body` is base64 bytes.
    Reply with matching `id`, HTTP `status`, `contentType` and base64 `body`.
 5. `/sealed` uses X25519 and HKDF-SHA256, salt `ephemeralPublic || devicePublic`,
@@ -63,7 +76,7 @@ Per-tunnel/device surfaces have different policy and still require device checks
 | `{"type":"push-token","token":"<hex>","environment":"production"\|"development","topic":"<bundle ID>"}` | nothing | `topic` is kept only when the operator lists it in `APNS_TOPICS`; otherwise `APNS_TOPIC` applies. |
 | `{"type":"push-test"}` | `{"type":"push-test","sent":true}` or `{"type":"push-test","reason":…}` | A silent push to this device only. |
 | `{"type":"usage"}` | `{"type":"usage",…,"wake":true\|false}` | `wake` says whether this device can be woken. |
-| `{"type":"entitlement","jws":"<proof> <proof>…"}` (a proof is `tx` or `tx~renewal`; `renewalJWS` still works with one proof) | `{"type":"entitlement","active":bool,"by":"app"\|"home"\|null,"until":<ms>\|null,"accepted":<n>}` or `{"active":false,"reason":…}` | `active` is whether the library is covered for this app's kind; `accepted` how many proofs the checker accepted for this library. Google Play proofs are not passed on yet. |
+| `{"type":"entitlement","jws":"<proof> <proof>…"}` or `{"type":"entitlement","proofs":[…]}` (a `jws` proof is `tx` or `tx~renewal`; `renewalJWS` still works with one proof) | `{"type":"entitlement","active":bool,"code":…,"by":…,"until":…,"kinds":[…],"checker"?}` | `code` as in step 3. Google Play proofs go in `proofs`. |
 
 Queued writes need durable device command-ID deduplication, including across
 restarts. Lost replies do not prove execution failed.

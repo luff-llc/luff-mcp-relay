@@ -5,6 +5,10 @@ workers_dev = true
 
 [vars]
 RELAY_ORIGIN = "https://your-ligature.YOUR-SUBDOMAIN.workers.dev"
+# Every path is charged: set RELAY_CHECK_URL (and the secret RELAY_CHECK_TOKEN) to your checker.
+# RELAY_CHECK_URL = "https://checker.example.com/api/paid/v1/check"
+# A relay for development only may serve every library free:
+# RELAY_FREE = "development"
 # The door (staging only, off unless all three are set): a pass-through MCP address at /door/mcp.
 # DOOR_ISSUER = "https://id.example.com"
 # DOOR_JWKS_URL = "https://id.example.com/oauth/jwks"

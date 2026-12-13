@@ -4,7 +4,7 @@ import test from 'node:test';
 import ts from 'typescript';
 
 // Settings like a deployment that serves Taupe and an older reader app: one origin, two wake topics, Taupe on scoped keys.
-globalThis.RELAY_TEST_DEFAULTS = { RELAY_ORIGIN: 'https://relay.example', APNS_TOPICS: 'org.marginalia.reader,org.luff.taupe', APNS_SCOPED_TOPICS: 'org.luff.taupe' };
+globalThis.RELAY_TEST_DEFAULTS = { RELAY_ORIGIN: 'https://relay.example', RELAY_FREE: 'development', APNS_TOPICS: 'org.marginalia.reader,org.luff.taupe', APNS_SCOPED_TOPICS: 'org.luff.taupe' };
 
 // Taupe Tunnel: the App Store entitlement and the paywall. Same harness as index.test.js.
 globalThis.WebSocketRequestResponsePair = class { constructor(request, response) { this.request = request; this.response = response; } };
@@ -72,85 +72,131 @@ test('tool namespaces map to the kind of data a purchase covers', () => {
   assert.equal(relay.kindOfTool('weather__now'), 'other');
 });
 
-test('with the paywall off every kind is open and the checker is never asked', async () => {
+test('free only as the development setting: every kind is open and the checker is never asked', async () => {
   const calls = fakeChecker();
-  assert.equal(await tunnelWith(CHECK, { app: 'sepia', library: 'lib-1' }).tunnel.coveredKinds(), null);
+  const { tunnel } = tunnelWith({ RELAY_FREE: 'development', ...CHECK }, { app: 'sepia', library: 'lib-1' });
+  assert.equal(await tunnel.coveredKinds(), null);
+  assert.equal((await tunnel.accessStatus()).code, 'free');
   assert.equal(calls.length, 0);
+  for (const setting of [undefined, 'yes', 'off', 'production']) {
+    const charged = tunnelWith({ RELAY_FREE: setting, ...CHECK }, { app: 'sepia', library: 'lib-1' });
+    assert.equal(await charged.tunnel.paywalled(), true, `RELAY_FREE=${setting} still charges`);
+  }
+});
+
+test('the CLI’s tunnel names no app and is charged too: a membership proof asks about the whole library', async () => {
+  const calls = fakeChecker({ 'lib-1/books': { covered: true, by: 'app', until: now + 86_400_000 } });
+  const { tunnel } = tunnelWith({ RELAY_FREE: undefined, ...CHECK }, { library: 'lib-1', tunnel: id });
+  assert.equal(await tunnel.paywalled(), true);
+  const socket = sent();
+  await tunnel.webSocketMessage(socket, JSON.stringify({ type: 'ready' }));
+  assert.deepEqual(socket.messages.at(-1), { type: 'entitlement', active: false, code: 'notCovered', by: null, until: null, kinds: [], checker: 'https://checker.example' });
+  await tunnel.webSocketMessage(socket, JSON.stringify({ type: 'entitlement', jws: 'proof-for-lib-1' }));
+  assert.equal(calls.find(call => call.body.proofs).body.kind, '*');
+  assert.equal(socket.messages.at(-1).code, 'covered', 'one covered kind serves the CLI');
+  assert.deepEqual(socket.messages.at(-1).kinds, ['books']);
+});
+
+test('a Sepia library paid only for another kind is told so', async () => {
+  fakeChecker({ 'lib-1/podcasts': { covered: true, by: 'app', until: now + 86_400_000 } });
+  const { tunnel } = tunnelWith({ RELAY_FREE: undefined, ...CHECK }, { app: 'sepia', library: 'lib-1', provenLibrary: 'lib-1' });
+  const status = await tunnel.accessStatus();
+  assert.equal(status.code, 'otherKind');
+  assert.deepEqual(status.kinds, ['podcasts']);
+  assert.match(relay.accessNeeded(relay.appGateway('sepia'), status), /podcasts/);
 });
 
 test('a library ID alone opens nothing: the checker is asked only after this tunnel’s own proof was accepted', async () => {
   const calls = fakeChecker({ 'lib-1/books': { covered: true, by: 'app', until: now + 86_400_000 } });
-  const { tunnel, store } = tunnelWith({ TUNNEL_PAYWALL: 'on', ...CHECK }, { app: 'sepia', library: 'lib-1' });
-  assert.deepEqual(await tunnel.coveredKinds(), []);
+  const { tunnel, store } = tunnelWith({ RELAY_FREE: undefined, ...CHECK }, { app: 'sepia', library: 'lib-1' });
+  assert.deepEqual((await tunnel.coveredKinds()).kinds, []);
   assert.equal(await tunnel.paywalled(), true);
   assert.equal(calls.length, 0, 'an unproven claim is never sent to the checker');
 
   const socket = sent();
   await tunnel.webSocketMessage(socket, JSON.stringify({ type: 'entitlement', jws: 'proof-for-lib-2' }));
-  assert.equal(socket.messages.at(-1).accepted, 0);
-  assert.deepEqual(await tunnel.coveredKinds(), [], 'a proof for another library proves nothing');
+  assert.equal(socket.messages.at(-1).code, 'notCovered');
+  assert.deepEqual((await tunnel.coveredKinds()).kinds, [], 'a proof for another library proves nothing');
 
   await tunnel.webSocketMessage(socket, JSON.stringify({ type: 'entitlement', jws: 'proof-for-lib-1~renewal-1' }));
-  assert.deepEqual(socket.messages.at(-1), { type: 'entitlement', active: true, by: 'app', until: now + 86_400_000, accepted: 1 });
-  const sentProofs = calls.at(-1);
+  assert.deepEqual(socket.messages.at(-1), { type: 'entitlement', active: true, code: 'covered', by: 'app', until: now + 86_400_000, kinds: ['books'] });
+  const sentProofs = calls.filter(call => call.body.proofs).at(-1);
   assert.equal(sentProofs.headers.authorization, 'Bearer synthetic-check-token');
   assert.deepEqual(sentProofs.body, { library: 'lib-1', kind: 'books', proofs: [{ store: 'appstore', signedTransaction: 'proof-for-lib-1', signedRenewal: 'renewal-1' }] });
   assert.equal(store.get('provenLibrary'), 'lib-1');
-  assert.deepEqual(await tunnel.coveredKinds(), ['books']);
+  assert.deepEqual((await tunnel.coveredKinds()).kinds, ['books']);
   assert.equal(await tunnel.paywalled(), false);
   assert.equal([...store.keys()].some(key => /proof|jws/i.test(JSON.stringify(store.get(key)))), false, 'the relay keeps no proofs');
 });
 
 test('a rented home covers every kind; answers are cached, a refusal for five minutes', async () => {
   const calls = fakeChecker({ 'lib-1/*': { covered: true, by: 'home', until: now + 10 * 86_400_000 } });
-  const { tunnel, store } = tunnelWith({ TUNNEL_PAYWALL: 'on', ...CHECK }, { app: 'tawny', library: 'lib-1', provenLibrary: 'lib-1' });
-  assert.deepEqual(await tunnel.coveredKinds(), ['podcasts', 'books', 'saved', 'notes']);
+  const { tunnel, store } = tunnelWith({ RELAY_FREE: undefined, ...CHECK }, { app: 'tawny', library: 'lib-1', provenLibrary: 'lib-1' });
+  assert.deepEqual((await tunnel.coveredKinds()).kinds, ['podcasts', 'books', 'saved', 'notes', 'other']);
   const asked = calls.length;
   await tunnel.coveredKinds();
   assert.equal(calls.length, asked, 'cached');
   assert.ok(store.get('check:*').until <= Date.now() + 3600_000, 'a covered answer is kept at most an hour');
 
-  const refused = tunnelWith({ TUNNEL_PAYWALL: 'on', ...CHECK }, { app: 'tawny', library: 'lib-9', provenLibrary: 'lib-9' });
-  assert.deepEqual(await refused.tunnel.coveredKinds(), []);
+  const refused = tunnelWith({ RELAY_FREE: undefined, ...CHECK }, { app: 'tawny', library: 'lib-9', provenLibrary: 'lib-9' });
+  assert.deepEqual((await refused.tunnel.coveredKinds()).kinds, []);
   assert.ok(refused.store.get('check:saved').until <= Date.now() + 5 * 60_000);
 });
 
 test('a moved library claim is unproven again', async () => {
   fakeChecker({ 'lib-2/books': { covered: true, by: 'app', until: now + 86_400_000 } });
-  const { tunnel } = tunnelWith({ TUNNEL_PAYWALL: 'on', ...CHECK }, { app: 'sepia', library: 'lib-2', provenLibrary: 'lib-1' });
-  assert.deepEqual(await tunnel.coveredKinds(), []);
+  const { tunnel } = tunnelWith({ RELAY_FREE: undefined, ...CHECK }, { app: 'sepia', library: 'lib-2', provenLibrary: 'lib-1' });
+  assert.deepEqual((await tunnel.coveredKinds()).kinds, []);
 });
 
 test('an unreachable or unconfigured checker fails closed', async () => {
   fakeChecker({}, { down: true });
-  const down = tunnelWith({ TUNNEL_PAYWALL: 'on', ...CHECK }, { app: 'taupe', library: 'lib-1', provenLibrary: 'lib-1' });
-  assert.deepEqual(await down.tunnel.coveredKinds(), []);
+  const down = tunnelWith({ RELAY_FREE: undefined, ...CHECK }, { app: 'taupe', library: 'lib-1', provenLibrary: 'lib-1' });
+  assert.deepEqual((await down.tunnel.coveredKinds()).kinds, []);
+  assert.equal((await down.tunnel.accessStatus()).code, 'unchecked');
   const socket = sent();
   await down.tunnel.webSocketMessage(socket, JSON.stringify({ type: 'entitlement', jws: 'proof-for-lib-1' }));
-  assert.equal(socket.messages.at(-1).reason, 'Purchases can’t be checked right now.');
-  const unconfigured = tunnelWith({ TUNNEL_PAYWALL: 'on' }, { app: 'taupe', library: 'lib-1', provenLibrary: 'lib-1' });
-  assert.deepEqual(await unconfigured.tunnel.coveredKinds(), []);
+  assert.equal(socket.messages.at(-1).code, 'unchecked');
+  assert.equal(socket.messages.at(-1).active, false);
+  const unconfigured = tunnelWith({ RELAY_FREE: undefined }, { app: 'taupe', library: 'lib-1', provenLibrary: 'lib-1' });
+  assert.deepEqual((await unconfigured.tunnel.coveredKinds()).kinds, []);
+  assert.equal(await unconfigured.tunnel.paywalled(), true);
 });
 
 test('several proofs in one frame are sent together; a malformed one refuses the frame', async () => {
   const calls = fakeChecker();
-  const { tunnel } = tunnelWith({ TUNNEL_PAYWALL: 'on', ...CHECK }, { app: 'taupe', library: 'lib-1' });
+  const { tunnel } = tunnelWith({ RELAY_FREE: undefined, ...CHECK }, { app: 'taupe', library: 'lib-1' });
   const socket = sent();
   await tunnel.webSocketMessage(socket, JSON.stringify({ type: 'entitlement', jws: 'proof-for-lib-1~r1 other-proof' }));
-  assert.deepEqual(calls.at(-1).body.proofs.map(proof => proof.signedTransaction), ['proof-for-lib-1', 'other-proof']);
-  assert.equal(calls.at(-1).body.kind, 'podcasts');
+  const withProofs = calls.find(call => call.body.proofs);
+  assert.deepEqual(withProofs.body.proofs.map(proof => proof.signedTransaction), ['proof-for-lib-1', 'other-proof']);
+  assert.equal(withProofs.body.kind, 'podcasts');
   const before = calls.length;
   await tunnel.webSocketMessage(socket, JSON.stringify({ type: 'entitlement', jws: 'a~b~c' }));
-  assert.equal(socket.messages.at(-1).reason, 'Invalid proof.');
+  assert.equal(socket.messages.at(-1).code, 'badProof');
   assert.equal(calls.length, before);
+});
+
+test('Play proofs go to the checker typed, and at most four proofs are sent', async () => {
+  const calls = fakeChecker();
+  const { tunnel } = tunnelWith({ RELAY_FREE: undefined, ...CHECK }, { app: 'tawny', library: 'lib-1' });
+  const socket = sent();
+  const play = { store: 'play', packageName: 'org.example.app', productId: 'chat', purchaseToken: 'token-1' };
+  const proofs = [play, ...Array.from({ length: 5 }, (_, n) => ({ store: 'appstore', signedTransaction: `t${n}` }))];
+  await tunnel.webSocketMessage(socket, JSON.stringify({ type: 'entitlement', proofs }));
+  const asked = calls.find(call => call.body.proofs);
+  assert.equal(asked.body.proofs.length, 4);
+  assert.deepEqual(asked.body.proofs[0], play);
+  await tunnel.webSocketMessage(socket, JSON.stringify({ type: 'entitlement', proofs: [{ store: 'play', productId: 'chat' }] }));
+  assert.equal(socket.messages.at(-1).code, 'badProof');
 });
 
 test('a device that has not named its library is told so', async () => {
   fakeChecker();
-  const { tunnel } = tunnelWith({ TUNNEL_PAYWALL: 'on', ...CHECK }, { app: 'taupe' });
+  const { tunnel } = tunnelWith({ RELAY_FREE: undefined, ...CHECK }, { app: 'taupe' });
   const socket = sent();
   await tunnel.webSocketMessage(socket, JSON.stringify({ type: 'entitlement', jws: 'proof-for-lib-1' }));
-  assert.equal(socket.messages.at(-1).reason, 'This device has not named its library.');
+  assert.equal(socket.messages.at(-1).code, 'unnamed');
 });
 
 test('App Store notifications go on to the checker unchanged', async () => {
@@ -174,29 +220,27 @@ test('a ready Taupe device marks its library as Taupe’s', async () => {
   assert.equal(store.get('app'), 'taupe');
 });
 
-test('chat apps are asked for Taupe Tunnel before anything reaches the device', async () => {
+test('chat apps are told the library needs paid access before anything reaches the device', async () => {
   fakeChecker();
-  const { tunnel } = tunnelWith({ TUNNEL_PAYWALL: 'on', ...CHECK }, { app: 'taupe', 'client:mcc_1': { name: 'Claude', redirectUris: ['https://claude.ai/cb'], created: now } });
+  const { tunnel } = tunnelWith({ RELAY_FREE: undefined, ...CHECK }, { app: 'taupe', 'client:mcc_1': { name: 'Claude', redirectUris: ['https://claude.ai/cb'], created: now } });
   const authorize = new URL(`https://relay.example/t/${id}/oauth/authorize`);
   for (const [key, value] of Object.entries({ client_id: 'mcc_1', redirect_uri: 'https://claude.ai/cb', response_type: 'code',
     code_challenge_method: 'S256', code_challenge: 'a'.repeat(43) })) authorize.searchParams.set(key, value);
   const response = await tunnel.fetch(new Request(authorize));
   assert.equal(response.status, 402);
-  assert.match(await response.text(), /needs Taupe Tunnel/);
+  assert.match(await response.text(), /paid access/);
 });
 
-test('without Taupe Tunnel, plain agent routes are refused and the sealed web view has a daily allowance', async () => {
+test('without paid access, hosted paths are refused: plain routes and the sealed web view', async () => {
   fakeChecker();
-  const { tunnel, store } = tunnelWith({ TUNNEL_PAYWALL: 'on', ...CHECK }, { app: 'taupe' });
-  const plain = await tunnel.fetch(new Request(`https://relay.example/t/${id}/api/v1/items`));
-  assert.equal(plain.status, 402);
-  const day = `free:${new Date().toISOString().slice(0, 10)}`;
-  store.set(day, 500);
-  const sealed = await tunnel.fetch(new Request(`https://relay.example/t/${id}/sealed`, { method: 'POST', body: '{}' }));
-  assert.equal(sealed.status, 402);
-  store.set(day, 3);
-  const allowed = await tunnel.fetch(new Request(`https://relay.example/t/${id}/sealed`, { method: 'POST', body: '{}' }));
-  assert.equal(allowed.status, 503, 'within the allowance it goes on to the (absent) device');
+  const { tunnel } = tunnelWith({ RELAY_FREE: undefined, ...CHECK }, { app: 'taupe', library: 'lib-1' });
+  for (const [path, init] of [['/api/v1/items', {}], ['/sealed', { method: 'POST', body: '{}' }]]) {
+    const response = await tunnel.fetch(new Request(`https://relay.example/t/${id}${path}`, init));
+    assert.equal(response.status, 402, path);
+  }
+  const free = tunnelWith({ RELAY_FREE: 'development', ...CHECK }, { app: 'taupe', library: 'lib-1' });
+  const sealed = await free.tunnel.fetch(new Request(`https://relay.example/t/${id}/sealed`, { method: 'POST', body: '{}' }));
+  assert.equal(sealed.status, 503, 'free for development, it goes on to the (absent) device');
 });
 
 test('a rented home with no purchase proves its library with a member-signed call, which the checker verifies', async () => {
@@ -209,23 +253,24 @@ test('a rented home with no purchase proves its library with a member-signed cal
     const covered = body.kind === '*';
     return Response.json({ covered, by: covered ? 'home' : null, until: covered ? now + 86_400_000 : null, accepted });
   };
-  const { tunnel, store } = tunnelWith({ TUNNEL_PAYWALL: 'on', ...CHECK }, { app: 'sepia', library: 'lib-1', tunnel: id });
-  assert.deepEqual(await tunnel.coveredKinds(), []);
+  const { tunnel, store } = tunnelWith({ RELAY_FREE: undefined, ...CHECK }, { app: 'sepia', library: 'lib-1', tunnel: id });
+  assert.deepEqual((await tunnel.coveredKinds()).kinds, []);
   const socket = sent();
   const body = JSON.stringify({ library: 'lib-1', tunnel: id });
   await tunnel.webSocketMessage(socket, JSON.stringify({ type: 'entitlement', membership: { headers: callHeaders, body } }));
-  assert.deepEqual(calls.at(-1), { library: 'lib-1', kind: 'books', membership: { tunnel: id, headers: callHeaders, body } });
-  assert.equal(socket.messages.at(-1).accepted, 1);
+  assert.deepEqual(calls.find(call => call.membership), { library: 'lib-1', kind: 'books', membership: { tunnel: id, headers: callHeaders, body } });
+  assert.equal(socket.messages.at(-1).code, 'covered');
+  assert.equal(socket.messages.at(-1).by, 'home');
   assert.equal(store.get('provenLibrary'), 'lib-1');
-  assert.deepEqual(await tunnel.coveredKinds(), ['podcasts', 'books', 'saved', 'notes']);
+  assert.deepEqual((await tunnel.coveredKinds()).kinds, ['podcasts', 'books', 'saved', 'notes', 'other']);
 
   // A call naming another tunnel or library never reaches the checker.
-  const other = tunnelWith({ TUNNEL_PAYWALL: 'on', ...CHECK }, { app: 'sepia', library: 'lib-1', tunnel: 'c'.repeat(32) });
+  const other = tunnelWith({ RELAY_FREE: undefined, ...CHECK }, { app: 'sepia', library: 'lib-1', tunnel: 'c'.repeat(32) });
   const before = calls.length;
   const refused = sent();
   await other.tunnel.webSocketMessage(refused, JSON.stringify({ type: 'entitlement', membership: { headers: callHeaders, body } }));
   await other.tunnel.webSocketMessage(refused, JSON.stringify({ type: 'entitlement', membership: { headers: callHeaders, body: JSON.stringify({ library: 'lib-2', tunnel: 'c'.repeat(32) }) } }));
   assert.equal(calls.length, before);
-  assert.equal(refused.messages.at(-1).reason, 'This membership proof is not for this tunnel and library.');
+  assert.equal(refused.messages.at(-1).code, 'badProof');
   assert.equal(other.store.get('provenLibrary'), undefined);
 });

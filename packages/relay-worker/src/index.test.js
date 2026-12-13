@@ -13,7 +13,7 @@ globalThis.WebSocketRequestResponsePair = class {
 const source = await readFile(new URL('./index.ts', import.meta.url), 'utf8');
 const moduleSource = ts.transpile(source.replace(
   "import { DurableObject } from 'cloudflare:workers';",
-  'class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }',
+  'class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = new Proxy(env ?? {}, { get: (target, name) => name in target ? target[name] : name === "RELAY_FREE" ? "development" : undefined }); } }',
 ), { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 });
 const relay = await import(`data:text/javascript;base64,${Buffer.from(moduleSource).toString('base64')}`);
 const { Tunnel } = relay;
@@ -262,9 +262,13 @@ test('a sealed write waits for an offline library and is delivered once a device
   phone.tunnel = tunnel;
   sockets.push(phone);
   await tunnel.webSocketMessage(phone, '{"type":"ready"}');
-  assert.equal(phone.sent.length, 1);
-  assert.equal(phone.sent[0].path, '/sealed');
-  assert.equal(Buffer.from(phone.sent[0].body, 'base64').toString(), '{"v":1}');
+  // The relay first says where the library stands on paid access, then delivers what it held.
+  assert.equal(phone.sent[0].type, 'entitlement');
+  assert.equal(phone.sent[0].code, 'free');
+  const delivered = phone.sent.filter(message => message.path);
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0].path, '/sealed');
+  assert.equal(Buffer.from(delivered[0].body, 'base64').toString(), '{"v":1}');
   assert.equal([...store.keys()].filter(key => key.startsWith('queue:')).length, 0);
 });
 
@@ -468,7 +472,7 @@ test('a chat app connects by OAuth: the user approves on a device, calls are sea
   const wrong = await call('/oauth/token', form({ grant_type: 'authorization_code', code, client_id: registered.client_id, redirect_uri: 'https://claude.ai/api/mcp/auth_callback', code_verifier: 'w'.repeat(64) }));
   assert.equal(wrong.status, 400, 'PKCE is enforced');
   const again = await call(`/oauth/authorize/status?request=${requestID}`);
-  assert.match((await again.json()).message, /expired/);
+  assert.match((await again.json()).message, /ended after ten minutes/);
 
   // Start over and exchange properly.
   state.approved = false;

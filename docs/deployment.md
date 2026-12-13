@@ -75,8 +75,11 @@ which the device has already narrowed to what the pairing may use. Taupe's gatew
 keeps its own Durable Object class (`TaupeGateway`); the others are named objects
 (`app:<key>`) in `GATEWAY`, so adding one needs no migration.
 
-Chat-app access is paid in every app (Mike, 5 December 2026). With `TUNNEL_PAYWALL = "on"`,
-the relay asks LUFF's checker whether a library is covered for a kind of data: podcasts
+Every hosted path is paid (December 2026: any access to hosted services needs paid access): chat
+apps on every app's gateway and on the root `/mcp` (the `colophon` CLI), the sealed bridge and
+the hosted agent. The relay charges unless it is set up for development with
+`RELAY_FREE = "development"`, which serves every library free; there is no other way to turn
+charging off. The relay asks LUFF's checker whether a library is covered for a kind of data: podcasts
 (Taupe), books (Sepia), saved (Tawny), notes (Fawn), or `*` for a rented home, which covers
 every kind. `RELAY_CHECK_URL` is the checker's `POST …/check` address and the secret
 `RELAY_CHECK_TOKEN` its bearer. The relay verifies no purchase itself: it passes on the
@@ -87,8 +90,10 @@ device's claim, and a library ID isn't a secret, so the relay asks about a libra
 the checker accepted at least one of this tunnel's own proofs for it (`accepted` in the
 answer; the checker matches a purchase's `appAccountToken`, the first 16 bytes of
 SHA-256(`luff-library:` + library ID) as a UUID). A covered answer is kept until its end or
-an hour, a refusal five minutes; an unreachable checker means not covered. While the relay
-charges, a path lists and calls only tools whose namespace is a covered kind (`library__`
+an hour, a refusal five minutes; an unreachable checker means not covered, and the device is
+told so (`unchecked`). An app's gateway serves a library only while its own kind is covered (a
+Taupe purchase alone does not open Sepia's gateway); the CLI's tunnel needs any kind. A path
+lists and calls only tools whose namespace is a covered kind (`library__`
 tools always; `library.purchases` tools never). A library with only a rented home proves its claim
 with a member-signed Colophon call whose body names the library and the tunnel (`membership`); the
 relay checks the names and the checker verifies the signature.
@@ -96,7 +101,8 @@ relay checks the names and the checker verifies the signature.
 App Store Server Notifications (Version 2) that arrive at `/v1/appstore/notifications` go
 on unchanged to `RELAY_NOTIFICATIONS_URL`. The `ENTITLEMENT_INDEX` binding and the empty
 `EntitlementIndex` class stay so that migration `v4` holds. These need the `TAUPE_GATEWAY` and `ENTITLEMENT_INDEX`
-bindings and migration `v4`. Without `TUNNEL_PAYWALL` nothing is charged. Optional Directory verification uses
+bindings and migration `v4`. Without `RELAY_CHECK_URL` and `RELAY_CHECK_TOKEN` a charging relay
+refuses every library (it can't check any). Optional Directory verification uses
 the `OPENAI_APPS_CHALLENGE` secret; it is unrelated to OAuth.
 
 ## The door (staging only)

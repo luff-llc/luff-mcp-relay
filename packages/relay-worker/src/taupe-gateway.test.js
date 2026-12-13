@@ -5,7 +5,7 @@ import test from 'node:test';
 import ts from 'typescript';
 
 // Settings like a deployment that serves Taupe and an older reader app: one origin, two wake topics, Taupe on scoped keys.
-globalThis.RELAY_TEST_DEFAULTS = { RELAY_ORIGIN: 'https://relay.example', APNS_TOPICS: 'org.marginalia.reader,org.luff.taupe', APNS_SCOPED_TOPICS: 'org.luff.taupe' };
+globalThis.RELAY_TEST_DEFAULTS = { RELAY_ORIGIN: 'https://relay.example', RELAY_FREE: 'development', APNS_TOPICS: 'org.marginalia.reader,org.luff.taupe', APNS_SCOPED_TOPICS: 'org.luff.taupe' };
 import { openRequest, privateKeyFromRaw, rawPublicKey, b64url } from '../../marginalia-connect/src/sealed.mjs';
 
 globalThis.WebSocketRequestResponsePair = class {
@@ -111,7 +111,7 @@ function harness({ paywall = false, app = 'taupe' } = {}) {
   const libStore = storage();
   const sockets = [phone];
   const ctx = { getWebSockets: () => sockets, setWebSocketAutoResponse: () => {}, storage: libStore.api };
-  const tunnel = new relay.Tunnel(ctx, { TUNNEL_PAYWALL: paywall ? 'on' : undefined });
+  const tunnel = new relay.Tunnel(ctx, { RELAY_FREE: paywall ? undefined : 'development' });
   phone.tunnel = tunnel;
   tunnel.activeSocket = phone;
   libraries.set(tunnelId, { tunnel, state, phone, sockets, store: libStore.values });
@@ -208,8 +208,8 @@ test('Taupe universal OAuth completes DCR, code selection, device approval, toke
   const { tokens, picked } = await finishAuthorization(h, client.client_id);
   assert.match(picked.selectorHTML, /Taupe Tunnel/);
   assert.match(picked.selectorHTML, /Settings/);
-  assert.match(picked.selectorHTML, /Agents/);
-  assert.match(picked.selectorHTML, /Connect a Chat App/);
+  assert.match(picked.selectorHTML, /Library › Access › Chat Apps/);
+  assert.match(picked.selectorHTML, /enter the code it shows/);
   assert.match(picked.selectorHTML, /action="\/taupe\/oauth\/authorize"/);
   assert.match(picked.selectedHTML, /Taupe/);
   assert.match(picked.selectedHTML, /Taupe Tunnel/);
@@ -294,7 +294,7 @@ test('Taupe paywall returns 402 on authorization and MCP without an entitlement'
   const client = await register(h);
   const selected = await selectedPairing(h, client.client_id);
   assert.equal(selected.selected.status, 402);
-  assert.match(selected.selectedHTML, /This library needs Taupe Tunnel/);
+  assert.match(selected.selectedHTML, /Chat apps need paid access for this library/);
 
   const digest = async value => createHash('sha256').update(value).digest('base64url');
   const grant = 'synthetic-grant';
@@ -448,7 +448,7 @@ test('Sepia has its own gateway at /sepia: its own wording and scopes, and the d
 
   const { client, resource, selectorHTML, selected, selectedHTML } = await sepiaAuthorization(h);
   assert.equal(selected.status, 200);
-  assert.match(selectorHTML, /In Sepia, open Settings › Access › Chat Apps/);
+  assert.match(selectorHTML, /In Sepia, open Settings › Library › Access › Chat Apps/);
   assert.match(selectorHTML, /action="\/sepia\/oauth\/authorize"/);
   assert.match(selectedHTML, /Allow Synthetic Chat in Sepia/);
   assert.doesNotMatch(selectorHTML + selectedHTML, /Taupe|Marginalia/i);
@@ -511,12 +511,12 @@ test('a library keeps the first app that named it', async () => {
   assert.equal(await h.libraries.get(tunnelId).tunnel.appName(), 'sepia');
 });
 
-test('Sepia is paid too: with the paywall on and no purchase, chat apps get a Sepia subscription page', async () => {
+test('Sepia is paid too: while charging and with no purchase, chat apps get a paid access page', async () => {
   const h = harness({ app: 'sepia', paywall: true });
   await h.ready;
   const { selected, selectedHTML } = await sepiaAuthorization(h);
   assert.equal(selected.status, 402);
-  assert.match(selectedHTML, /This library needs a Sepia subscription/);
+  assert.match(selectedHTML, /Chat apps need paid access for this library/);
   assert.doesNotMatch(selectedHTML, /Taupe|Marginalia/i);
   assert.equal(h.state.calls.includes('pairing'), false);
 });
@@ -524,22 +524,29 @@ test('Sepia is paid too: with the paywall on and no purchase, chat apps get a Se
 test('while charging, an app path serves only the kinds this library’s purchases cover', async () => {
   const h = harness({ app: 'sepia', paywall: true });
   await h.ready;
-  // A Taupe purchase for this library, presented by this Sepia tunnel: podcasts only.
+  // A Taupe purchase for this library, presented by this Sepia tunnel: podcasts only, not books.
   cover(h, ['podcasts']);
-  const { client, resource, selectedHTML } = await sepiaAuthorization(h);
+  const refusedPage = await sepiaAuthorization(h);
+  assert.equal(refusedPage.selected.status, 402);
+  assert.match(refusedPage.selectedHTML, /covers podcasts, not books in Sepia/);
+  // Books and podcasts: Sepia connects, and serves those two kinds only.
+  cover(h, ['podcasts', 'books']);
+  h.codes.set('SEPWA2', { tunnel: tunnelId, key: 'opaque-taupe-key' });
+  const { client, resource, selectedHTML } = await sepiaAuthorization(h, 'SEPWA2');
   const requestId = /request=([^"&]+)/.exec(selectedHTML)?.[1];
-  assert.ok(requestId, 'covered for one kind, so the pairing goes ahead');
+  assert.ok(requestId, 'covered for its own kind, so the pairing goes ahead');
   h.state.approved = true;
   const redirect = new URL((await (await h.call(`/sepia/oauth/authorize/status?request=${requestId}`)).json()).redirect);
   const tokens = await (await h.call('/sepia/oauth/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ grant_type: 'authorization_code', code: redirect.searchParams.get('code'), client_id: client.client_id,
       redirect_uri: callback, code_verifier: verifier, resource }).toString() })).json();
-  h.state.tools = [{ name: 'library__status' }, { name: 'listening.podcasts__read' }, { name: 'reading.books__list' }, { name: 'weather__now' }];
+  h.state.tools = [{ name: 'library__status' }, { name: 'listening.podcasts__read' }, { name: 'reading.books__list' }, { name: 'reading.saved__list' }, { name: 'weather__now' }];
   const listed = await (await h.call('/sepia/mcp', h.mcp(tokens.access_token, 'tools/list'))).json();
-  assert.deepEqual(listed.result.tools.map(tool => tool.name), ['library__status', 'listening.podcasts__read']);
-  const refused = await (await h.call('/sepia/mcp', h.mcp(tokens.access_token, 'tools/call', { name: 'reading.books__list' }))).json();
+  // Tools for no kind of the four (weather) go with the app's own kind.
+  assert.deepEqual(listed.result.tools.map(tool => tool.name), ['library__status', 'listening.podcasts__read', 'reading.books__list', 'weather__now']);
+  const refused = await (await h.call('/sepia/mcp', h.mcp(tokens.access_token, 'tools/call', { name: 'reading.saved__list' }))).json();
   assert.equal(refused.error.code, -32601);
-  assert.equal(h.state.mcp.some(call => call.message.params?.name === 'reading.books__list'), false);
+  assert.equal(h.state.mcp.some(call => call.message.params?.name === 'reading.saved__list'), false);
 });
 
 test('a chat app never sees the library’s receipts, even with every kind open', async () => {
