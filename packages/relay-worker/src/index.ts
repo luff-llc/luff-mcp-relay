@@ -651,6 +651,8 @@ export type PurchaseProof =
 export type AccessCode = 'covered' | 'notCovered' | 'otherKind' | 'unchecked' | 'unnamed' | 'badProof' | 'free';
 export interface AccessStatus { code: AccessCode; kinds: string[]; by: 'app' | 'home' | null; until: number | null }
 const serves = (status: AccessStatus): boolean => status.code === 'covered' || status.code === 'free';
+/// A status that is only its code: nothing covered, no payer, no end.
+const bare = (code: AccessCode): AccessStatus => ({ code, kinds: [], by: null, until: null });
 
 /// The proofs in one device frame: `proofs` (typed, App Store or Play), or the older `jws`
 /// field (App Store transactions separated by spaces, each optionally `~` and its renewal).
@@ -938,10 +940,10 @@ export class Tunnel extends DurableObject<Env> {
     const free: AccessStatus = { code: 'free', kinds: Object.values(APP_KINDS), by: null, until: null };
     if (!charging(this.env)) return free;
     const library = await this.ctx.storage.get<string>('library');
-    if (!library) return { code: 'unnamed', kinds: [], by: null, until: null };
+    if (!library) return bare('unnamed');
     const covered = await this.coveredKinds(now);
     if (covered === null) return free;
-    if (covered.failed && !covered.kinds.length) return { code: 'unchecked', kinds: [], by: null, until: null };
+    if (covered.failed && !covered.kinds.length) return bare('unchecked');
     const own = appGateway(await this.ctx.storage.get<string>('app'));
     const kinds = covered.kinds.filter(kind => kind !== 'other');
     const ok = own ? covered.kinds.includes(APP_KINDS[own.key]) : kinds.length > 0;
@@ -978,10 +980,16 @@ export class Tunnel extends DurableObject<Env> {
     return { kinds, by, until, failed };
   }
 
+  /// Drops the checker's cached answers, so the next question asks it again.
+  private async forgetChecks(): Promise<void> {
+    const cached = await this.ctx.storage.list({ prefix: 'check:' });
+    if (cached.size) await this.ctx.storage.delete([...cached.keys()]);
+  }
+
   /// Tells the device where its library stands, after every connect and every proof. `checker`
   /// names the origin a membership proof is signed for while the library is not yet proven.
   private async sendAccess(socket: WebSocket, code?: AccessCode): Promise<void> {
-    const status = code ? { code, kinds: [], by: null, until: null } : await this.accessStatus();
+    const status = code ? bare(code) : await this.accessStatus();
     const library = await this.ctx.storage.get<string>('library');
     const proven = library !== undefined && await this.ctx.storage.get<string>('provenLibrary') === library;
     const check = typeof (this.env as unknown as Record<string, unknown>).RELAY_CHECK_URL === 'string'
@@ -1008,8 +1016,7 @@ export class Tunnel extends DurableObject<Env> {
     if (!answer) { await this.sendAccess(socket, 'unchecked'); return; }
     if ((answer.accepted ?? 0) > 0) await this.ctx.storage.put('provenLibrary', library);
     // What the checker knows now may have changed: ask again.
-    const cached = await this.ctx.storage.list({ prefix: 'check:' });
-    if (cached.size) await this.ctx.storage.delete([...cached.keys()]);
+    await this.forgetChecks();
     await this.sendAccess(socket);
   }
 
@@ -1241,10 +1248,10 @@ export class Tunnel extends DurableObject<Env> {
       await this.ctx.storage.put<ConnectorSelection>(`select:${await s256(nonce)}`, { url: url.toString(), expires: Date.now() + 10 * 60_000 });
       // A no-referrer HTML form can send Origin: null. Keep the same-origin POST
       // origin check strict while suppressing Referrer across OAuth redirects.
-      const intro = app ? `<p>${app.codeSteps}</p>` : `<p>${GET_CODE} Enter the six-character code.</p>`;
+      const intro = app ? `<p>${chatAppsSteps(app.brand)}</p>` : `<p>${GET_CODE} Enter the six-character code.</p>`;
       const card = app
-        ? `<div class="card"><p>The code only finds your library; it grants nothing. Next, ${app.brand} asks you to allow ${escapeHTML(client.name)} on your device, ${app.scopes.includes('library.propose') ? ', and you choose whether it may also suggest changes for you to approve' : ' to read it'}.</p>
-<p class="note">${app.relayName} can read what this app sends and receives. Your library stays on your devices, and you can remove this app any time in ${app.removeWhere}.</p></div>`
+        ? `<div class="card"><p>The code only finds your library; it grants nothing. Next, ${app.brand} asks you to allow ${escapeHTML(client.name)} on your device${app.scopes.includes('library.propose') ? ', and you choose whether it may also suggest changes for you to approve' : ' to read it'}.</p>
+<p class="note">${app.relayName} can read what this app sends and receives. Your library stays on your devices, and you can remove this app any time in ${CHAT_APPS_PLACE}.</p></div>`
         : `<div class="card"><p>The code finds your library. Approve ${escapeHTML(client.name)} on the device that holds your library to give it access.</p>
 <p class="note">Ligature can read what this app sends and receives. Your library stays on your device. You can remove its access there.</p></div>`;
       return this.page('Connect your library', `${signInSteps(1, client.name, app?.brand)}<h1>Connect ${escapeHTML(client.name)} to your library</h1>
@@ -1292,7 +1299,7 @@ ${card}`, 200, 'same-origin');
 <p>Open ${app.brand} on your ${app.devices}: the request is in ${CHAT_APPS_PLACE}. Check it shows this code, then choose <b>Allow</b>${app.scopes.includes('library.propose') ? ' (it reads), or <b>Allow Suggestions</b> (it also suggests changes you approve)' : ''}.</p><div class="code">${escapeHTML(pairing.code)}</div>
 <p class="note" id="ends" data-ends="${Date.now() + 10 * 60_000}">This request ends in ten minutes.</p>
 <p id="state" class="note waiting">Waiting for you to allow it…</p>
-<p class="note">When you allow it, this page returns you to ${escapeHTML(client.name)}. It reaches your library through ${app.relayName}, which can read what it sends and receives; remove it any time in ${app.removeWhere}.</p>`
+<p class="note">When you allow it, this page returns you to ${escapeHTML(client.name)}. It reaches your library through ${app.relayName}, which can read what it sends and receives; remove it any time in ${CHAT_APPS_PLACE}.</p>`
       : `${signInSteps(2, client.name)}<h1>Approve ${escapeHTML(client.name)} on your device</h1>
 <p>Compare this verification code with the one on the device that holds your library. Approve the connection there if the codes match.</p><div class="code">${escapeHTML(pairing.code)}</div>
 <p id="state" class="note waiting">Waiting for approval…</p>
@@ -1372,7 +1379,7 @@ poll();
       return this.page('Connection expired', '<h1>Start the connection again</h1><p>This request expired or was already used. Return to the app you are connecting.</p>', 400);
     }
     const typed = form.get('connector') ?? '';
-    const getCode = this.app?.codeSteps ?? GET_CODE;
+    const getCode = this.app ? chatAppsSteps(this.app.brand) : GET_CODE;
     let tunnelID: string | undefined;
     const code = normalizeCode(typed);
     if (!code) {
@@ -1573,8 +1580,7 @@ poll();
       // Another library on this device: what was proven or paid for the old one no longer counts.
       await this.ctx.storage.put('library', library);
       await this.ctx.storage.delete('provenLibrary');
-      const cached = await this.ctx.storage.list({ prefix: 'check:' });
-      if (cached.size) await this.ctx.storage.delete([...cached.keys()]);
+      await this.forgetChecks();
     }
     const device = (request.headers.get('x-marginalia-device') ?? 'device').slice(0, 64);
     const platform = (request.headers.get('x-marginalia-platform') ?? 'unknown').slice(0, 32);
@@ -1891,7 +1897,7 @@ const TAUPE_TOOLS: Record<string, ToolAnnotations> = Object.fromEntries([
 /// An app's own chat-app gateway at `/<key>/mcp`: its name on the sign-in pages, where it shows
 /// pairing codes, what a pairing may ask for, and whether the relay narrows its tools itself.
 export interface AppGatewayConfig {
-  key: string; brand: string; relayName: string; codeSteps: string; removeWhere: string; devices: string; scopes: string[];
+  key: string; brand: string; relayName: string; devices: string; scopes: string[];
   resourceName: string; tools: Record<string, ToolAnnotations> | null; instructions: string;
 }
 /// The kind of data each app's purchase covers (Mike, 5 December 2026: "App buys access for
@@ -2059,7 +2065,7 @@ export class Gateway extends Tunnel {
   }
 
   protected override async chatAccess(tunnel?: string): Promise<AccessStatus> {
-    if (!tunnel || !/^[a-f0-9]{32}$/.test(tunnel)) return { code: 'unnamed', kinds: [], by: null, until: null };
+    if (!tunnel || !/^[a-f0-9]{32}$/.test(tunnel)) return bare('unnamed');
     return this.env.TUNNELS.get(this.env.TUNNELS.idFromName(tunnel)).accessStatus();
   }
 
@@ -2112,13 +2118,13 @@ export class Gateway extends Tunnel {
 /// "Need paid to access any of our hosted services"); only Taupe's tools are narrowed here, the
 /// other apps' devices list just the tools a pairing may use.
 export const APP_GATEWAYS: Record<string, AppGatewayConfig> = {
-  taupe: { key: 'taupe', brand: 'Taupe', relayName: 'Taupe Tunnel', codeSteps: chatAppsSteps('Taupe'), removeWhere: CHAT_APPS_PLACE, devices: 'Mac, iPhone or iPad',
+  taupe: { key: 'taupe', brand: 'Taupe', relayName: 'Taupe Tunnel', devices: 'Mac, iPhone or iPad',
     scopes: ['library.read', 'library.text'], resourceName: 'Taupe podcast library', tools: TAUPE_TOOLS, instructions: TAUPE_INSTRUCTIONS },
-  sepia: { key: 'sepia', brand: 'Sepia', relayName: 'Ligature', codeSteps: chatAppsSteps('Sepia'), removeWhere: CHAT_APPS_PLACE, devices: 'iPhone',
+  sepia: { key: 'sepia', brand: 'Sepia', relayName: 'Ligature', devices: 'iPhone',
     scopes: ['library.read', 'library.propose'], resourceName: 'Sepia library', tools: null, instructions: appInstructions('Sepia', 'book library and reading journal') },
-  tawny: { key: 'tawny', brand: 'Tawny', relayName: 'Ligature', codeSteps: chatAppsSteps('Tawny'), removeWhere: CHAT_APPS_PLACE, devices: 'iPhone',
+  tawny: { key: 'tawny', brand: 'Tawny', relayName: 'Ligature', devices: 'iPhone',
     scopes: ['library.read', 'library.propose'], resourceName: 'Tawny library', tools: null, instructions: appInstructions('Tawny', 'read-later library') },
-  fawn: { key: 'fawn', brand: 'Fawn', relayName: 'Ligature', codeSteps: chatAppsSteps('Fawn'), removeWhere: CHAT_APPS_PLACE, devices: 'iPhone, iPad or Mac',
+  fawn: { key: 'fawn', brand: 'Fawn', relayName: 'Ligature', devices: 'iPhone, iPad or Mac',
     scopes: ['library.read', 'library.propose'], resourceName: 'Fawn library', tools: null, instructions: appInstructions('Fawn', 'notes workspace') },
 };
 export function appGateway(key: unknown): AppGatewayConfig | null {
