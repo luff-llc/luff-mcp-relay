@@ -69,6 +69,7 @@ test('tool namespaces map to the kind of data a purchase covers', () => {
   assert.equal(relay.kindOfTool('reading.projects__list'), 'books');
   assert.equal(relay.kindOfTool('reading.saved__list'), 'saved');
   assert.equal(relay.kindOfTool('notes__notes'), 'notes');
+  assert.equal(relay.kindOfTool('kitchen__list'), 'kitchen');
   assert.equal(relay.kindOfTool('weather__now'), 'other');
 });
 
@@ -132,7 +133,7 @@ test('a library ID alone opens nothing: the checker is asked only after this tun
 test('a rented home covers every kind; answers are cached, a refusal for five minutes', async () => {
   const calls = fakeChecker({ 'lib-1/*': { covered: true, by: 'home', until: now + 10 * 86_400_000 } });
   const { tunnel, store } = tunnelWith({ RELAY_FREE: undefined, ...CHECK }, { app: 'tawny', library: 'lib-1', provenLibrary: 'lib-1' });
-  assert.deepEqual((await tunnel.coveredKinds()).kinds, ['podcasts', 'books', 'saved', 'notes', 'other']);
+  assert.deepEqual((await tunnel.coveredKinds()).kinds, ['podcasts', 'books', 'saved', 'notes', 'kitchen', 'other']);
   const asked = calls.length;
   await tunnel.coveredKinds();
   assert.equal(calls.length, asked, 'cached');
@@ -262,7 +263,7 @@ test('a rented home with no purchase proves its library with a member-signed cal
   assert.equal(socket.messages.at(-1).code, 'covered');
   assert.equal(socket.messages.at(-1).by, 'home');
   assert.equal(store.get('provenLibrary'), 'lib-1');
-  assert.deepEqual((await tunnel.coveredKinds()).kinds, ['podcasts', 'books', 'saved', 'notes', 'other']);
+  assert.deepEqual((await tunnel.coveredKinds()).kinds, ['podcasts', 'books', 'saved', 'notes', 'kitchen', 'other']);
 
   // A call naming another tunnel or library never reaches the checker.
   const other = tunnelWith({ RELAY_FREE: undefined, ...CHECK }, { app: 'sepia', library: 'lib-1', tunnel: 'c'.repeat(32) });

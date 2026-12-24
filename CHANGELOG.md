@@ -11,6 +11,8 @@
 - An app is one entry in `APP_GATEWAYS`: its wording, its kind of data and namespaces, and whether
   its device's tools have plain names (`plainTools`), which then count as that kind. `APP_KINDS`
   is gone. The device's tool hints pass through unchanged where the relay has no list of its own.
+- Stockpea joins with its entry (`/stockpea/mcp`, kind `kitchen`, plain tool names). The paid-access checker
+  does not know `kitchen` yet, so a charging relay must not run with it before it does.
 - The sign-in page names the host it returns to; a loopback redirect matches on any port.
 - A library covered only by a rented home can prove itself to the relay with a member-signed
   Colophon call (`membership: {headers, body}` in the `entitlement` frame, body `{library, tunnel}`).
