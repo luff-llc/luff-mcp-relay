@@ -21,6 +21,7 @@
 // While no device is online, the relay can wake an iPhone or iPad with a silent push.
 import { DurableObject } from 'cloudflare:workers';
 import { type ChatStart, notReached, ownsTool, RELAY_TOOLS, saveLinks, shownTools, SIGNED_IN, startAnswer, startCapabilities, startOf, TAWNY_START } from './start.js';
+import { STOCKPEA_START } from './stockpea-start.js';
 
 interface PendingReply {
   resolve: (response: Response) => void;
@@ -2243,7 +2244,7 @@ export const APP_GATEWAYS: Record<string, AppGatewayConfig> = {
   fawn: { key: 'fawn', kind: 'notes', kindWords: 'notes', namespaces: ['notes', 'marks', 'connections'], brand: 'Fawn', relayName: 'Ligature', devices: 'iPhone, iPad or Mac',
     scopes: ['library.read', 'library.propose'], resourceName: 'Fawn library', tools: null, instructions: appInstructions('Fawn', 'notes workspace') },
   stockpea: { key: 'stockpea', kind: 'kitchen', kindWords: 'groceries', namespaces: ['kitchen'], plainTools: true, brand: 'Stockpea', relayName: 'Ligature', devices: 'iPhone',
-    scopes: ['library.read', 'library.propose'], resourceName: 'Stockpea kitchen', tools: null, instructions: STOCKPEA_INSTRUCTIONS, awaitsChecker: true },
+    scopes: ['library.read', 'library.propose'], resourceName: 'Stockpea kitchen', tools: null, instructions: STOCKPEA_INSTRUCTIONS, start: STOCKPEA_START, awaitsChecker: true },
 };
 export function appGateway(key: unknown): AppGatewayConfig | null {
   return typeof key === 'string' && Object.hasOwn(APP_GATEWAYS, key) ? APP_GATEWAYS[key] : null;

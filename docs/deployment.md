@@ -113,7 +113,7 @@ asks about its kind. Stockpea's entry says so, because the checker does not know
 line once it does.
 
 `CHAT_START_APPS` (optional, off by default) names the app gateways a person can start from in a
-chat, such as `tawny`. The app's entry says what is shown (`start`); an app without one stays closed.
+chat, such as `tawny` or `stockpea`. The app's entry says what is shown (`start`); an app without one stays closed.
 Without a bearer key such a gateway answers `initialize`, `tools/list` and, for Tawny, the
 card resource and `links_to_save`; none of these reaches a device or stores anything. All other
 calls get a 401. With a key, every library call still goes to the device, which decides.
