@@ -2,6 +2,13 @@
 
 ## Unreleased developer preview
 
+- Starting from a chat (`CHAT_START_APPS="tawny"`, off by default): Tawny's gateway answers the
+  handshake, its tool list, its card and `links_to_save` before anyone signs in, and every library
+  call with a 401 that names the scope, so a chat app can offer to connect. The card (MCP Apps)
+  shows links to save, saved articles and the reader. `save_links` runs the device's own search
+  and capture for each link and reports each outcome. On this gateway an offline device or missing
+  paid access is told as a tool result instead of an HTTP error.
+- The sign-in page names the host it returns to; a loopback redirect matches on any port.
 - A library covered only by a rented home can prove itself to the relay with a member-signed
   Colophon call (`membership: {headers, body}` in the `entitlement` frame, body `{library, tunnel}`).
   The relay checks the body names this tunnel and library and passes `{tunnel, headers, body}` to

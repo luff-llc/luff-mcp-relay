@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import ts from 'typescript';
+import { workerSource } from './worker-source.mjs';
 
 // Settings like a deployment that serves Taupe and an older reader app: one origin, two wake topics, Taupe on scoped keys.
 globalThis.RELAY_TEST_DEFAULTS = { RELAY_ORIGIN: 'https://relay.example', RELAY_FREE: 'development', APNS_TOPICS: 'org.marginalia.reader,org.luff.taupe', APNS_SCOPED_TOPICS: 'org.luff.taupe' };
 
 // Taupe Tunnel: the App Store entitlement and the paywall. Same harness as index.test.js.
 globalThis.WebSocketRequestResponsePair = class { constructor(request, response) { this.request = request; this.response = response; } };
-const source = await readFile(new URL('./index.ts', import.meta.url), 'utf8');
+const source = await workerSource();
 const moduleSource = ts.transpile(source.replace(
   "import { DurableObject } from 'cloudflare:workers';",
   'class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = new Proxy(env ?? {}, { get: (target, name) => name in target ? target[name] : globalThis.RELAY_TEST_DEFAULTS[name] }); } }',

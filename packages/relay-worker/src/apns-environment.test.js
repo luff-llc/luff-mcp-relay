@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, verify, webcrypto } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import ts from 'typescript';
+import { workerSource } from './worker-source.mjs';
 
 // Settings like a deployment that serves Taupe and an older reader app: one origin, two wake topics, Taupe on scoped keys.
 globalThis.RELAY_TEST_DEFAULTS = { RELAY_ORIGIN: 'https://relay.example', RELAY_FREE: 'development', APNS_TOPICS: 'org.marginalia.reader,org.luff.taupe', APNS_SCOPED_TOPICS: 'org.luff.taupe' };
 import test from 'node:test';
 globalThis.crypto ??= webcrypto;
-const source = await readFile(new URL('./index.ts', import.meta.url), 'utf8');
+const source = await workerSource();
 const compiled = ts.transpile(source.replace("import { DurableObject } from 'cloudflare:workers';", 'class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = new Proxy(env ?? {}, { get: (target, name) => name in target ? target[name] : globalThis.RELAY_TEST_DEFAULTS[name] }); } }'), { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 });
 const loaded = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`);
 const relay = { ...loaded, default: { fetch: (request, env) => loaded.default.fetch(request, { ...globalThis.RELAY_TEST_DEFAULTS, ...env }) } };

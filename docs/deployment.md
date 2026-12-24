@@ -105,6 +105,11 @@ bindings and migration `v4`. Without `RELAY_CHECK_URL` and `RELAY_CHECK_TOKEN` a
 refuses every library (it can't check any). Optional Directory verification uses
 the `OPENAI_APPS_CHALLENGE` secret; it is unrelated to OAuth.
 
+`CHAT_START_APPS` (optional, off by default) names the app gateways a person can start from in a
+chat, such as `tawny`. Without a bearer key such a gateway answers `initialize`, `tools/list`, the
+card resource and `links_to_save`; none of these reaches a device or stores anything. All other
+calls get a 401. With a key, every library call still goes to the device, which decides.
+
 ## The door (staging only)
 
 The door is a pass-through MCP address at `/door/mcp`. A chat app holds a token

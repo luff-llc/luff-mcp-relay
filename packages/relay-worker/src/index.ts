@@ -20,6 +20,7 @@
 //   calls to the device, and so reads them in transit.
 // While no device is online, the relay can wake an iPhone or iPad with a silent push.
 import { DurableObject } from 'cloudflare:workers';
+import { notReached, saveLinks, shownTools, startAnswer, startCapabilities, startsInChat, START_INSTRUCTIONS } from './start.js';
 
 interface PendingReply {
   resolve: (response: Response) => void;
@@ -174,6 +175,25 @@ async function boundedBytes(request: Request): Promise<Uint8Array | null | undef
 async function boundedBody(request: Request): Promise<string | null | undefined> {
   const body = await boundedBytes(request);
   return body === null || body === undefined ? body : new TextDecoder().decode(body);
+}
+
+/// A registered redirect address; on this computer (loopback) any port will do (RFC 8252, 7.3).
+function sameRedirect(registered: string, asked: string): boolean {
+  if (registered === asked) return true;
+  try {
+    const [a, b] = [new URL(registered), new URL(asked)];
+    if (a.protocol !== 'http:' || !['localhost', '127.0.0.1'].includes(a.hostname)) return false;
+    a.port = b.port = '';
+    return !b.username && !b.password && !b.hash && a.toString() === b.toString();
+  } catch { return false; }
+}
+const chatStartApps = (env: unknown): string | undefined => (env as Record<string, string | undefined>).CHAT_START_APPS;
+/// One JSON-RPC message, or null for anything else.
+function readMessage(body: string): { jsonrpc?: string; id?: unknown; method?: string; params?: Record<string, unknown> } | null {
+  try {
+    const message = JSON.parse(body);
+    return message && typeof message === 'object' && !Array.isArray(message) && message.jsonrpc === '2.0' && typeof message.method === 'string' ? message : null;
+  } catch { return null; }
 }
 
 /// OAuth metadata for one library's MCP resource (RFC 9728) and its authorization server (RFC 8414).
@@ -630,7 +650,7 @@ const CHAT_APPS_PLACE = 'Settings › Library › Access › Chat Apps';
 const CHECK_COVERED_MS = 3600_000;
 const CHECK_REFUSED_MS = 5 * 60_000;
 /// The most proofs one entitlement frame may carry: the checker's own limit, so none is dropped there.
-export const PROOF_LIMIT = 4;
+const PROOF_LIMIT = 4;
 
 /// Every hosted path is charged (December 2026: any access to hosted services needs paid access):
 /// chat apps on an app's gateway and on the root `/mcp`, the sealed bridge and the hosted agent.
@@ -840,7 +860,23 @@ export default {
         ? (env as Env & { TAUPE_GATEWAY: DurableObjectNamespace<TaupeGateway> }).TAUPE_GATEWAY
         : env.GATEWAY;
       const gateway = namespace.get(namespace.idFromName(pathApp && pathApp.key !== 'taupe' ? `app:${pathApp.key}` : 'universal-mcp'));
+      const starts = startsInChat(chatStartApps(env), pathApp?.key);
       if (url.pathname === `${basePath}/mcp` && request.method === 'POST') {
+        // Before anyone signs in, an app that starts in chats answers what needs no library.
+        // Everything else gets the 401 below, which is what makes a chat app offer to connect.
+        if (starts && !request.headers.get('authorization')) {
+          if (!(await gateway.admitDoor(`start:${request.headers.get('cf-connecting-ip') ?? 'unknown'}`, ADDRESS_PER_MINUTE))) {
+            void request.body?.cancel().catch(() => {});
+            return withCORS(error(429, 'rate_limited', 'Too many requests; wait a minute.'));
+          }
+          const body = await boundedBody(request);
+          if (body === undefined) return withCORS(error(408, 'request_timeout', 'The request body did not arrive in time.'));
+          if (body === null) return withCORS(error(413, 'payload_too_large', 'Request too large.'));
+          const answered = startAnswer(readMessage(body) ?? {}, false);
+          if (answered === 'accepted') return withCORS(new Response(null, { status: 202 }));
+          if (answered) return withCORS(json(200, answered));
+          request = new Request(request.url, { method: 'POST', headers: request.headers, body });
+        }
         // A body-free RPC avoids transferring an unauthenticated request stream
         // to a DO that will answer before workerd has finished forwarding it.
         const admission = await gateway.admitChat(request.headers.get('authorization') ?? '', request.headers.get('cf-connecting-ip') ?? 'unknown', pathApp?.key ?? null);
@@ -849,7 +885,7 @@ export default {
           if (admission.status === 429) return withCORS(error(429, 'rate_limited', 'Too many requests; wait a minute.'));
           return withCORS(new Response(JSON.stringify({ error: 'invalid_token', error_description: admission.description }), {
             status: 401, headers: { 'content-type': 'application/json', 'cache-control': 'no-store',
-              'www-authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource${basePath}/mcp", error="invalid_token"` },
+              'www-authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource${basePath}/mcp", error="invalid_token"${starts ? ', scope="library"' : ''}` },
           }));
         }
       }
@@ -886,6 +922,8 @@ export class Tunnel extends DurableObject<Env> {
   /// The app whose own gateway this is (`/taupe`, `/sepia`, ...); null for the neutral Ligature wording.
   protected app: AppGatewayConfig | null = null;
   protected get appBrand(): string | null { return this.app?.brand ?? null; }
+  /// True for an app's gateway that a person can start from in a chat (CHAT_START_APPS).
+  protected get startsInChat(): boolean { return this.universal && startsInChat(chatStartApps(this.env), this.app?.key); }
   private pending = new Map<number, PendingReply>();
   private reading = 0;
   private oauthReading = 0;
@@ -1225,7 +1263,7 @@ export class Tunnel extends DurableObject<Env> {
     const clientId = query.get('client_id') ?? '';
     const client = await this.ctx.storage.get<OAuthClient>(`client:${clientId}`);
     const redirectUri = query.get('redirect_uri') ?? '';
-    if (!client || !client.redirectUris.includes(redirectUri)) {
+    if (!client || !client.redirectUris.some(uri => sameRedirect(uri, redirectUri))) {
       return this.page('App not registered', '<h1>This app is not registered</h1><p>Start again from the app you are connecting.</p>', 400);
     }
     const back = (error: string) => {
@@ -1264,6 +1302,7 @@ ${intro}
 <form method="post" action="${this.universalBasePath}/oauth/authorize"><input type="hidden" name="request" value="${escapeHTML(nonce)}">
 <p><label for="connector">Your pairing code</label><br><input id="connector" name="connector" required autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="K7Q-2MF"></p>
 <button class="button" type="submit">Continue</button></form>
+<p class="note">When you finish, this page returns you to <b>${escapeHTML(new URL(redirectUri).host)}</b>. If you did not start from there, close it.</p>
 ${card}`, 200, 'same-origin');
     }
     // A Taupe library is Taupe's: name it, and ask for Taupe Tunnel before anything else.
@@ -1517,10 +1556,21 @@ poll();
     if (this.universal && this.limited(`grant:${session.grant}`, TUNNEL_PER_MINUTE)) return error(429, 'rate_limited', 'Too many requests; wait a minute.');
     const body = await request.text();
     if (body.length > MAX_BODY) return error(413, 'payload_too_large', 'Request too large.');
+    // An app that starts in chats says what is wrong in the conversation, where the person is, and
+    // keeps its handshake and tool list while the device is away.
+    const message = this.startsInChat ? readMessage(body) : null;
+    const local = message && startAnswer(message, true);
+    if (local && local !== 'accepted') return json(200, local);
+    const away = (reason: string, detail: string): Response | null => {
+      if (!message) return null;
+      if (message.method === 'tools/call') return json(200, notReached(message.id, reason, detail));
+      const answered = startAnswer(message, false);
+      return answered === 'accepted' ? new Response(null, { status: 202 }) : answered && json(200, answered);
+    };
     const access = await this.chatAccess(grant.tunnel ?? tunnel);
-    if (!serves(access)) return error(402, 'tunnel_required', accessNeeded(this.universal ? this.app : appGateway(await this.appName()), access));
+    if (!serves(access)) return away('paidAccess', accessNeeded(this.app, access)) ?? error(402, 'tunnel_required', accessNeeded(this.universal ? this.app : appGateway(await this.appName()), access));
     if (!(await this.chatAvailable(grant.tunnel ?? tunnel))) {
-      return error(503, 'device_offline', this.appBrand
+      return away('deviceOffline', `Your library is on your ${this.app?.devices ?? 'device'}, which isn’t connected right now. Open ${this.appBrand} there, then try again.`) ?? error(503, 'device_offline', this.appBrand
         ? `The device holding this library is not connected. Open ${this.appBrand} on your ${this.app?.devices ?? 'device'}.`
         : 'The device that holds your library is offline. Connect it and try again.');
     }
@@ -2092,17 +2142,21 @@ export class Gateway extends Tunnel {
     if ((appGateway(await device.appName())?.key ?? null) !== (this.app?.key ?? null)) {
       return { status: 403, body: JSON.stringify({ error: 'wrong_app', message: 'This library is for another app.' }) };
     }
-    let message: { jsonrpc?: string; id?: unknown; method?: string; params?: { name?: string } } | undefined;
+    let message: { jsonrpc?: string; id?: unknown; method?: string; params?: { name?: string; arguments?: unknown } } | undefined;
     const covered = path === '/mcp' ? (await device.coveredKinds())?.kinds ?? null : null;
     if (path === '/mcp') {
       try { message = JSON.parse(body); } catch { return { status: 400, body: JSON.stringify({ error: 'invalid_request' }) }; }
       if (!message || Array.isArray(message) || message.jsonrpc !== '2.0' || typeof message.method !== 'string') {
         return { status: 400, body: JSON.stringify({ error: 'invalid_request' }) };
       }
+      const savesLinks = this.startsInChat && message.params?.name === 'save_links';
       if (!['initialize', 'ping', 'notifications/initialized', 'tools/list', 'tools/call'].includes(message.method)
-        || (message.method === 'tools/call' && (typeof message.params?.name !== 'string' || !this.toolAllowed(message.params.name, covered)))) {
+        || (message.method === 'tools/call' && (typeof message.params?.name !== 'string' || !this.toolAllowed(savesLinks ? 'reading.saved__capture' : message.params.name, covered)))) {
         return { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: message.id ?? null, error: { code: -32601, message: this.appBrand ? `This tool or method is not available through this ${this.appBrand} connector.` : 'This tool or method is not available through Ligature.' } }) };
       }
+    }
+    if (this.startsInChat && message?.method === 'tools/call' && message.params?.name === 'save_links') {
+      return this.saveLinks(message.id, message.params.arguments, device, headers);
     }
     // Exactly one attempt. A disconnected device or lost response must never
     // replay a write, even when the caller supplied a command_id.
@@ -2120,14 +2174,34 @@ export class Gateway extends Tunnel {
             securitySchemes: [{ type: 'oauth2', scopes: ['library'] }],
           };
         });
+        if (this.startsInChat) result.result.tools = shownTools(result.result.tools);
       }
       if (message?.method === 'initialize' && result.result) {
         result.result.instructions = this.connectorInstructions;
-        result.result.capabilities = { tools: result.result.capabilities?.tools ?? {} };
+        result.result.capabilities = { tools: result.result.capabilities?.tools ?? {}, ...(this.startsInChat ? startCapabilities() : {}) };
+        if (this.startsInChat) result.result.instructions = `${START_INSTRUCTIONS} ${this.connectorInstructions}`;
       }
       return { status: reply.status, body: JSON.stringify(result) };
     }
     return reply;
+  }
+
+  /// `save_links`: the device's own search and capture for each link, with this chat's key, so the
+  /// device decides whether each is saved, waits for the person or is refused.
+  private async saveLinks(id: unknown, args: unknown, device: DurableObjectStub<Tunnel>, headers: Record<string, string>): Promise<{ status: number; body: string }> {
+    let ended: { status: number; body: string } | null = null;
+    const answered = await saveLinks(id, args, async (name, input, requestId) => {
+      if (ended) return null;
+      const reply = await device.chatDeviceCall('POST', '/mcp', headers, JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+        params: { name, arguments: input, ...(requestId ? { _meta: { 'colophon/requestId': requestId } } : {}) } }));
+      if (reply?.status === 401 || reply?.status === 402) ended = reply;
+      if (reply?.status !== 200) return null;
+      try {
+        const message = JSON.parse(reply.body) as { error?: { code?: number }; result?: { structuredContent?: Record<string, unknown> } };
+        return message.error ? { ok: false, reason: message.error.code === -32602 ? 'unknownTool' : 'refused' } : message.result?.structuredContent ?? null;
+      } catch { return null; }
+    }, new Date().toISOString().slice(0, 10));
+    return ended ?? { status: 200, body: JSON.stringify(answered) };
   }
 }
 

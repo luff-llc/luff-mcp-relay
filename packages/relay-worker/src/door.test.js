@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import ts from 'typescript';
+import { workerSource } from './worker-source.mjs';
 
 globalThis.WebSocketRequestResponsePair = class {
   constructor(request, response) { this.request = request; this.response = response; }
 };
 
 // Same harness as index.test.js: the real module, with only its Durable Object base substituted.
-const source = await readFile(new URL('./index.ts', import.meta.url), 'utf8');
+const source = await workerSource();
 const moduleSource = ts.transpile(source.replace(
   "import { DurableObject } from 'cloudflare:workers';",
   'class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }',

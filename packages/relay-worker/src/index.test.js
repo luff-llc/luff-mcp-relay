@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash, createHmac } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import ts from 'typescript';
+import { workerSource } from './worker-source.mjs';
 
 globalThis.WebSocketRequestResponsePair = class {
   constructor(request, response) { this.request = request; this.response = response; }
@@ -10,7 +10,7 @@ globalThis.WebSocketRequestResponsePair = class {
 
 // The production module's only Cloudflare import is its Durable Object base.
 // Substitute that base so the actual routing and forwarding code runs in Node.
-const source = await readFile(new URL('./index.ts', import.meta.url), 'utf8');
+const source = await workerSource();
 const moduleSource = ts.transpile(source.replace(
   "import { DurableObject } from 'cloudflare:workers';",
   'class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = new Proxy(env ?? {}, { get: (target, name) => name in target ? target[name] : name === "RELAY_FREE" ? "development" : undefined }); } }',
