@@ -42,6 +42,10 @@ interface DeviceMessage {
   topic?: string;
   jws?: string;
   renewalJWS?: string;
+  /// Google Play's proof, `{"type":"entitlement","store":"googlePlay",productId,purchaseToken,…}` from Android.
+  store?: string;
+  productId?: string;
+  purchaseToken?: string;
   /// A member-signed Colophon call naming this tunnel, for a library with no purchase to prove it by.
   membership?: { headers?: unknown; body?: unknown };
 }
@@ -628,7 +632,10 @@ const CHECK_COVERED_MS = 3600_000;
 const CHECK_REFUSED_MS = 5 * 60_000;
 
 export interface CheckAnswer { covered: boolean; by: 'app' | 'home' | null; until: number | null; accepted?: number }
-export interface PurchaseProof { store: 'appstore'; signedTransaction: string; signedRenewal?: string }
+export type PurchaseProof =
+  | { store: 'appstore'; signedTransaction: string; signedRenewal?: string }
+  /// A Google Play subscription (Taupe on Android): the checker verifies it with the Play Developer API.
+  | { store: 'play'; productId: string; purchaseToken: string };
 
 /// One question to the checker. Null when it can't be reached or answers nonsense: the relay
 /// then treats the kind as not covered (fail closed).
@@ -1592,6 +1599,18 @@ poll();
       return;
     }
     const membership = reply.membership && typeof reply.membership === 'object' ? reply.membership : undefined;
+    if (reply.type === 'entitlement' && reply.store === 'googlePlay') {
+      // Android's Play purchase. The device's own signature check is not authority: only the token and
+      // product go on, and the checker asks Google about them. Other fields of the frame are ignored.
+      const { productId, purchaseToken } = reply;
+      if (typeof productId !== 'string' || !/^[a-z0-9._]{1,150}$/.test(productId)
+        || typeof purchaseToken !== 'string' || !/^[A-Za-z0-9._:-]{1,4096}$/.test(purchaseToken)) {
+        socket.send(JSON.stringify({ type: 'entitlement', active: false, reason: 'Invalid proof.' }));
+        return;
+      }
+      await this.receiveEntitlement(socket, [{ store: 'play', productId, purchaseToken }], membership);
+      return;
+    }
     if (reply.type === 'entitlement' && ((typeof reply.jws === 'string' && reply.jws.length < 20_000 * 8) || (reply.jws === undefined && membership))) {
       if (reply.renewalJWS !== undefined && (typeof reply.renewalJWS !== 'string' || reply.renewalJWS.length >= 20_000)) {
         socket.send(JSON.stringify({ type: 'entitlement', active: false, reason: 'Invalid renewal proof.' }));
@@ -1608,7 +1627,8 @@ poll();
         }
         proofs.push({ store: 'appstore', signedTransaction: transaction, ...(renewal ? { signedRenewal: renewal } : {}) });
       }
-      if (proofs.length === 1 && typeof reply.renewalJWS === 'string') proofs[0].signedRenewal = reply.renewalJWS;
+      const only = proofs.length === 1 ? proofs[0] : undefined;
+      if (only?.store === 'appstore' && typeof reply.renewalJWS === 'string') only.signedRenewal = reply.renewalJWS;
       // A membership proof (its own field) proves the library for a rented home with no purchase.
       await this.receiveEntitlement(socket, proofs, membership);
       return;

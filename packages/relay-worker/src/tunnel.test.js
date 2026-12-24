@@ -229,3 +229,30 @@ test('a rented home with no purchase proves its library with a member-signed cal
   assert.equal(refused.messages.at(-1).reason, 'This membership proof is not for this tunnel and library.');
   assert.equal(other.store.get('provenLibrary'), undefined);
 });
+
+test('an Android Play purchase goes to the checker as a play proof, and only its token and product', async () => {
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push(body);
+    const ok = body.proofs?.[0]?.store === 'play';
+    return Response.json({ covered: ok && body.kind === 'podcasts', by: ok ? 'app' : null, until: ok ? now + 86_400_000 : null, accepted: ok ? 1 : 0 });
+  };
+  const { tunnel, store } = tunnelWith({ TUNNEL_PAYWALL: 'on', ...CHECK }, { app: 'taupe', library: 'lib-1', tunnel: id });
+  const socket = sent();
+  await tunnel.webSocketMessage(socket, JSON.stringify({
+    type: 'entitlement', store: 'googlePlay', packageName: 'org.luff.taupe', productId: 'org.luff.taupe.tunnel.yearly',
+    purchaseToken: 'play-token.abc_123', orderId: 'GPA.1', signedData: '{}', signature: 'device-signature',
+  }));
+  const sentProofs = calls.find((c) => c.proofs)?.proofs;
+  assert.deepEqual(sentProofs, [{ store: 'play', productId: 'org.luff.taupe.tunnel.yearly', purchaseToken: 'play-token.abc_123' }]);
+  assert.equal(socket.messages.at(-1).accepted, 1);
+  assert.equal(store.get('provenLibrary'), 'lib-1');
+
+  const before = calls.length;
+  const bad = sent();
+  await tunnel.webSocketMessage(bad, JSON.stringify({ type: 'entitlement', store: 'googlePlay', productId: 'X Y', purchaseToken: 'tok' }));
+  await tunnel.webSocketMessage(bad, JSON.stringify({ type: 'entitlement', store: 'googlePlay', productId: 'org.luff.taupe.tunnel.yearly' }));
+  assert.equal(calls.length, before);
+  assert.equal(bad.messages.at(-1).reason, 'Invalid proof.');
+});
