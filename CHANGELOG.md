@@ -3,8 +3,8 @@
 ## Unreleased developer preview
 
 - The code a person compares while a chat app signs in is made from the sign-in itself: its name, client ID, return
-  address, PKCE challenge and scopes, with a nonce from the device. `POST /api/v1/pairings` now carries those details, and
-  `client` is the client ID instead of a sentence. An approval for another sign-in is refused. A device that sends no
+  address, PKCE challenge and scopes, with a nonce from the device. `POST /api/v1/pairings` now carries those details, with
+  the client ID in `clientId`; `client` is still the sentence that says the relay can read the traffic. An approval for another sign-in is refused. A device that sends no
   `nonce` still has its own code shown. The page names the address it returns to, and a return address that URL parsers
   read differently can't be registered. See [the device contract](docs/device-contract.md).
 - `CHAT_ADD_PAGES` (optional): without a connected library, Tawny's card and `links_to_save` offer the app's own page
