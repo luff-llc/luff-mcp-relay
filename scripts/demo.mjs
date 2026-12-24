@@ -78,7 +78,7 @@ function handleDeviceMessage(message) {
     const proof = createHmac('sha256', createHash('sha256').update(deviceSecret).digest())
       .update(`marginalia-oauth-pairing-v1\n${body}`).digest('base64url');
     assert.equal(headers['x-marginalia-chat-proof'], proof);
-    const { name, client, redirect, challenge, scopes } = JSON.parse(body);
+    const { name, clientId: client, redirect, challenge, scopes } = JSON.parse(body);
     signInDigest = createHash('sha256').update(`colophon/chat-sign-in/1\n${JSON.stringify({ challenge, client, ends: null, name, nonce: signInNonce, redirect, scopes: [...new Set(scopes)].sort() })}`).digest('hex');
     answer = { status: 200, body: JSON.stringify({ id: 'demo-pairing', nonce: signInNonce, secret: 'demo-pairing-secret' }) };
   } else if (method === 'GET' && path === '/api/v1/pairings/demo-pairing') {

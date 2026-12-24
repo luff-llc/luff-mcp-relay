@@ -58,13 +58,15 @@ OAuth pairing uses `POST /api/v1/pairings` with the sign-in's details, followed 
 explicit consent, verify `x-marginalia-chat-proof` against its library secret and
 return a separately scoped agent key only after approval. Never return the library secret.
 
-The details are `name`, `client` (the client ID), `redirect` (the exact address the person
-returns to), `challenge` (the S256 PKCE challenge) and `scopes`. The device answers `id`,
+The details are `name`, `clientId`, `redirect` (the exact address the person
+returns to), `challenge` (the S256 PKCE challenge) and `scopes`. `client` is a sentence for the person, saying
+that the relay can read what the app sends and receives; show it, or say the same, before they
+approve. The device answers `id`,
 `secret` and `nonce`: at least 128 fresh random bits, made after it has the details, as
 22 to 128 characters of `A-Z a-z 0-9 _ -`. Both sides then make the code themselves:
 
 1. SHA-256 over `colophon/chat-sign-in/1`, a line feed, and the canonical JSON (RFC 8785) of
-   `name`, `client`, `redirect`, `challenge`, `scopes` (sorted, each once), `ends` (null here)
+   `name`, `client` (the value of `clientId`, not the sentence), `redirect`, `challenge`, `scopes` (sorted, each once), `ends` (null here)
    and `nonce`.
 2. The first 12 hex digits as a number, modulo 1,000,000, written `000-000`.
 

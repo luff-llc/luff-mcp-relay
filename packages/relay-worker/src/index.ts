@@ -1337,7 +1337,9 @@ ${card}`, 200, 'same-origin');
     const asked = app ? app.scopes : ['library.read', 'library.text', 'library.add', 'insights.write', ...(this.universal ? ['suggestions.write'] : [])];
     const challenge = query.get('code_challenge') ?? '';
     const opened = await this.sealedCall('POST', '/api/v1/pairings', { 'content-type': 'application/json' },
-      JSON.stringify({ name, client: clientId, redirect: redirectUri, challenge, scopes: asked }), tunnel);
+      JSON.stringify({ name, clientId, redirect: redirectUri, challenge, scopes: asked,
+        // Devices show this line to the person before they approve, so it stays a sentence. It isn't part of the code.
+        client: `Chat app through ${app?.relayName ?? 'Ligature'}. The relay can read what this app sends and receives.` }), tunnel);
     if (opened?.status === 402) return tunnelRequiredPage(app, await this.chatAccess(tunnel));
     if (opened && [429, 503, 504].includes(opened.status)) {
       return app

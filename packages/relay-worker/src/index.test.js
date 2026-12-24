@@ -388,7 +388,7 @@ import { generateKeyPairSync } from 'node:crypto';
 
 /// A device that serves pairing and MCP through the sealed channel, like the app.
 /// What a device works out from the sign-in it was told, written apart from the relay's own version.
-function deviceDigest({ name, client, redirect, challenge, scopes, ends = null }, nonce) {
+function deviceDigest({ name, clientId: client, redirect, challenge, scopes, ends = null }, nonce) {
   const fields = { challenge, client, ends, name, nonce, redirect, scopes: [...new Set(scopes)].sort() };
   return createHash('sha256').update('colophon/chat-sign-in/1\n').update(JSON.stringify(fields)).digest('hex');
 }
@@ -464,8 +464,9 @@ test('a chat app connects by OAuth: the user approves on a device, calls are sea
   assert.equal(authorize.status, 200);
   assert.match(page, /481-902/);
   assert.equal(state.pairing.name, 'Claude');
-  assert.deepEqual(state.pairing, { name: 'Claude', client: registered.client_id, redirect: 'https://claude.ai/api/mcp/auth_callback', challenge,
-    scopes: ['library.read', 'library.text', 'library.add', 'insights.write'] }, 'the device is told the sign-in it approves');
+  assert.deepEqual(state.pairing, { name: 'Claude', clientId: registered.client_id, redirect: 'https://claude.ai/api/mcp/auth_callback', challenge,
+    scopes: ['library.read', 'library.text', 'library.add', 'insights.write'],
+    client: 'Chat app through Ligature. The relay can read what this app sends and receives.' }, 'the device is told the sign-in it approves');
   assert.match(page, /return to Claude at <b>claude\.ai<\/b>/);
   const expectedProof = createHmac('sha256', Buffer.from(secretHash, 'hex'))
     .update(`marginalia-oauth-pairing-v1\n${state.pairingBody}`).digest('base64url');
@@ -1301,7 +1302,8 @@ test('a chat app signs in with the library device’s pairing code', async () =>
   assert.match(html, /Compare this verification code with the one on the device that holds your library/);
   assert.doesNotMatch(html, /Marginalia|Face ID/);
   assert.match(html, /Ligature can read what this app sends and receives/);
-  assert.equal(h.libraries.get(id).state.pairing.client, h.clientId);
+  assert.equal(h.libraries.get(id).state.pairing.clientId, h.clientId);
+  assert.match(h.libraries.get(id).state.pairing.client, /The relay can read what this app sends and receives/);
 });
 
 test('racing one selector cannot spend a second pairing code', async () => {
