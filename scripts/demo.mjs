@@ -25,6 +25,8 @@ const deviceToken = `mrg_demo_${randomBytes(24).toString('base64url')}`;
 const verifier = randomBytes(48).toString('base64url');
 const challenge = createHash('sha256').update(verifier).digest('base64url');
 let approved = false;
+const signInNonce = randomBytes(16).toString('hex');
+let signInDigest = '';
 let revoked = false;
 let sealedCalls = 0;
 let deviceFailure;
@@ -76,10 +78,12 @@ function handleDeviceMessage(message) {
     const proof = createHmac('sha256', createHash('sha256').update(deviceSecret).digest())
       .update(`marginalia-oauth-pairing-v1\n${body}`).digest('base64url');
     assert.equal(headers['x-marginalia-chat-proof'], proof);
-    answer = { status: 200, body: JSON.stringify({ id: 'demo-pairing', code: '481-902', secret: 'demo-pairing-secret' }) };
+    const { name, client, redirect, challenge, scopes } = JSON.parse(body);
+    signInDigest = createHash('sha256').update(`colophon/chat-sign-in/1\n${JSON.stringify({ challenge, client, ends: null, name, nonce: signInNonce, redirect, scopes: [...new Set(scopes)].sort() })}`).digest('hex');
+    answer = { status: 200, body: JSON.stringify({ id: 'demo-pairing', nonce: signInNonce, secret: 'demo-pairing-secret' }) };
   } else if (method === 'GET' && path === '/api/v1/pairings/demo-pairing') {
     assert.equal(headers['x-pairing-secret'], 'demo-pairing-secret');
-    answer = { status: 200, body: JSON.stringify(approved ? { state: 'approved', token: deviceToken } : { state: 'pending' }) };
+    answer = { status: 200, body: JSON.stringify(approved ? { state: 'approved', token: deviceToken, digest: signInDigest } : { state: 'pending' }) };
   } else if (method === 'POST' && path === '/mcp') {
     assert.equal(headers.authorization, `Bearer ${deviceToken}`);
     const rpc = JSON.parse(body);

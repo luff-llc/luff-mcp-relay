@@ -25,11 +25,11 @@ const packages = [
     directory: path.join(root, 'packages/relay-worker'),
     allowed: new Set([
       'package.json', 'LICENSE', 'LICENSE-APACHE-2.0.txt', 'THIRD_PARTY_NOTICES.md', 'README.md',
-      'wrangler.example.toml', 'dist/index.js', 'dist/index.d.ts', 'dist/start.js', 'dist/start.d.ts', 'dist/stockpea-start.js', 'dist/stockpea-start.d.ts', 'dist/card.js', 'dist/card.d.ts', 'dist/worker-runtime.d.cts',
+      'wrangler.example.toml', 'dist/index.js', 'dist/index.d.ts', 'dist/start.js', 'dist/start.d.ts', 'dist/stockpea-start.js', 'dist/stockpea-start.d.ts', 'dist/card.js', 'dist/card.d.ts', 'dist/sign-in.js', 'dist/sign-in.d.ts', 'dist/worker-runtime.d.cts',
     ]),
     required: [
       'package.json', 'LICENSE', 'LICENSE-APACHE-2.0.txt', 'THIRD_PARTY_NOTICES.md', 'README.md',
-      'wrangler.example.toml', 'dist/index.js', 'dist/index.d.ts', 'dist/start.js', 'dist/start.d.ts', 'dist/stockpea-start.js', 'dist/stockpea-start.d.ts', 'dist/card.js', 'dist/card.d.ts', 'dist/worker-runtime.d.cts',
+      'wrangler.example.toml', 'dist/index.js', 'dist/index.d.ts', 'dist/start.js', 'dist/start.d.ts', 'dist/stockpea-start.js', 'dist/stockpea-start.d.ts', 'dist/card.js', 'dist/card.d.ts', 'dist/sign-in.js', 'dist/sign-in.d.ts', 'dist/worker-runtime.d.cts',
     ],
   },
 ];

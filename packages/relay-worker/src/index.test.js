@@ -387,6 +387,16 @@ for (const scenario of ['mixed', 'all-photo']) {
 import { generateKeyPairSync } from 'node:crypto';
 
 /// A device that serves pairing and MCP through the sealed channel, like the app.
+/// What a device works out from the sign-in it was told, written apart from the relay's own version.
+function deviceDigest({ name, client, redirect, challenge, scopes, ends = null }, nonce) {
+  const fields = { challenge, client, ends, name, nonce, redirect, scopes: [...new Set(scopes)].sort() };
+  return createHash('sha256').update('colophon/chat-sign-in/1\n').update(JSON.stringify(fields)).digest('hex');
+}
+function deviceCode(digest) {
+  const digits = (BigInt(`0x${digest.slice(0, 12)}`) % 1_000_000n).toString().padStart(6, '0');
+  return `${digits.slice(0, 3)}-${digits.slice(3)}`;
+}
+
 function servingDevice(devicePrivate, state) {
   return device('iOS', 1, envelope => {
     if (envelope.path !== '/sealed') {
@@ -403,10 +413,10 @@ function servingDevice(devicePrivate, state) {
       if (state.pairingTokens) {
         state.pairingTokens.push('mrg_' + createHash('sha256').update(`${state.token}:${state.pairingTokens.length}`).digest('hex'));
       }
-      reply = { status: 200, body: JSON.stringify({ id: 'p1', code: '481-902', secret: 'pair-secret' }) };
+      reply = { status: 200, body: JSON.stringify({ id: 'p1', ...(state.nonce ? { nonce: state.nonce } : { code: '481-902' }), secret: 'pair-secret', ...state.opened }) };
     } else if (method === 'GET' && path === '/api/v1/pairings/p1') {
       assert.equal(headers['x-pairing-secret'], 'pair-secret');
-      reply = { status: 200, body: JSON.stringify(state.approved ? { state: 'approved', token: state.pairingTokens?.at(-1) ?? state.token ?? 'mrg_chat' } : { state: state.denied ? 'denied' : 'pending' }) };
+      reply = { status: 200, body: JSON.stringify(state.approved ? { state: 'approved', token: state.pairingTokens?.at(-1) ?? state.token ?? 'mrg_chat', ...(state.nonce ? { digest: deviceDigest(state.pairing, state.nonce) } : {}), ...state.collected } : { state: state.denied ? 'denied' : 'pending' }) };
     } else if (path === '/mcp') {
       state.mcp.push({ authorization: headers.authorization, body: JSON.parse(body) });
       reply = state.reply ? state.reply(JSON.parse(body), headers) : state.revoked ? { status: 401, body: '{"error":{"code":"unauthorized"}}' }
@@ -454,7 +464,9 @@ test('a chat app connects by OAuth: the user approves on a device, calls are sea
   assert.equal(authorize.status, 200);
   assert.match(page, /481-902/);
   assert.equal(state.pairing.name, 'Claude');
-  assert.equal(state.pairing.client, 'Chat app through Ligature. Ligature can read what this app sends and receives.');
+  assert.deepEqual(state.pairing, { name: 'Claude', client: registered.client_id, redirect: 'https://claude.ai/api/mcp/auth_callback', challenge,
+    scopes: ['library.read', 'library.text', 'library.add', 'insights.write'] }, 'the device is told the sign-in it approves');
+  assert.match(page, /return to Claude at <b>claude\.ai<\/b>/);
   const expectedProof = createHmac('sha256', Buffer.from(secretHash, 'hex'))
     .update(`marginalia-oauth-pairing-v1\n${state.pairingBody}`).digest('base64url');
   assert.equal(state.pairingHeaders['x-marginalia-chat-proof'], expectedProof);
@@ -1288,7 +1300,8 @@ test('a chat app signs in with the library device’s pairing code', async () =>
   assert.match(html, /Approve Synthetic chat on your device/);
   assert.match(html, /Compare this verification code with the one on the device that holds your library/);
   assert.doesNotMatch(html, /Marginalia|Face ID/);
-  assert.equal(h.libraries.get(id).state.pairing.client, 'Chat app through Ligature. Ligature can read what this app sends and receives.');
+  assert.match(html, /Ligature can read what this app sends and receives/);
+  assert.equal(h.libraries.get(id).state.pairing.client, h.clientId);
 });
 
 test('racing one selector cannot spend a second pairing code', async () => {
@@ -1308,4 +1321,75 @@ test('APNs requires an explicit operator topic before any provider request', asy
   await assert.rejects(relay.sendBackgroundPush({ APNS_KEY_P8: 'fixture', APNS_KEY_ID: 'fixture', APNS_TEAM_ID: 'DEMO123456' },
     { token: 'ab'.repeat(32), environment: 'development' }, async () => { throw new Error('No provider call allowed'); }),
     { message: 'APNs credentials unavailable for push environment' });
+});
+
+/// One library with one registered chat app, and a sign-in started on its page.
+async function signInWith(state, { client_name = 'Synthetic chat', redirect = 'https://chat.example/callback' } = {}) {
+  Object.assign(state, { approved: false, mcp: [], ...state });
+  const devicePrivate = Buffer.alloc(32, 6);
+  const phone = servingDevice(devicePrivate, state);
+  const { tunnel, store } = library([phone]);
+  store.set('secret', createHash('sha256').update('synthetic-private-tunnel-secret').digest('hex'));
+  phone.tunnel = tunnel;
+  await tunnel.webSocketMessage(phone, JSON.stringify({ type: 'ready', key: b64url(rawPublicKey(privateKeyFromRaw(devicePrivate))) }));
+  const base = `https://relay.example/t/${id}`;
+  const call = (path, init) => tunnel.fetch(new Request(base + path, init));
+  const registered = await (await call('/oauth/register', { method: 'POST', body: JSON.stringify({ client_name, redirect_uris: [redirect] }) })).json();
+  const challenge = createHash('sha256').update('v'.repeat(64)).digest('base64url');
+  const response = await call(`/oauth/authorize?${new URLSearchParams({ response_type: 'code', client_id: registered.client_id, redirect_uri: redirect, code_challenge: challenge, code_challenge_method: 'S256' })}`);
+  const html = await response.text();
+  const request = /request=([^"&]+)/.exec(html)?.[1];
+  return { response, html, registered, status: async () => (await call(`/oauth/authorize/status?request=${request}`)).json() };
+}
+
+test('the page makes the code from the sign-in and the device’s nonce, and collects only for that sign-in', async () => {
+  const state = { nonce: '00112233445566778899aabbccddeeff' };
+  const flow = await signInWith(state);
+  assert.equal(flow.response.status, 200);
+  const digest = deviceDigest(state.pairing, state.nonce);
+  assert.match(flow.html, new RegExp(`<div class="code">${deviceCode(digest)}</div>`));
+  assert.match((await flow.status()).message, /Waiting/);
+  state.approved = true;
+  assert.ok(new URL((await flow.status()).redirect).searchParams.get('code'));
+
+  for (const collected of [{ digest: '0'.repeat(64) }, { digest: undefined }, { digest: digest.toUpperCase() }]) {
+    const other = { nonce: state.nonce, collected };
+    const wrong = await signInWith(other);
+    other.approved = true;
+    const answer = await wrong.status();
+    assert.equal(answer.redirect, undefined);
+    assert.match(answer.message, /approved a different request, so nothing was connected/);
+    other.collected = {};
+    assert.match((await wrong.status()).message, /ended/, 'a refused sign-in cannot be collected later');
+  }
+});
+
+test('only a device that sends no nonce has its own code shown', async () => {
+  assert.match((await signInWith({})).html, /<div class="code">481-902<\/div>/);
+  for (const nonce of ['', 'short', null, 7, 'x'.repeat(129), 'not a nonce, but a long one']) {
+    const flow = await signInWith({ opened: { nonce, code: '481-902' } });
+    assert.equal(flow.response.status, 503, `nonce ${JSON.stringify(nonce)}`);
+    assert.doesNotMatch(flow.html, /481-902/);
+  }
+  const both = await signInWith({ nonce: '00112233445566778899aabbccddeeff', opened: { code: '481-902' } });
+  assert.doesNotMatch(both.html, /481-902/, 'the device’s own code is never shown beside a nonce');
+});
+
+test('the name the device hashes is the name the relay hashes', async () => {
+  const state = { nonce: '00112233445566778899aabbccddeeff' };
+  for (const client_name of ['\ufeff Café “研究” \u0085', '🧪'.repeat(80), `${'a'.repeat(59)}🧪b`, '\ud83e', ' \n ']) {
+    const flow = await signInWith(state, { client_name });
+    const { name } = state.pairing;
+    assert.equal(name, name.trim());
+    assert.ok(name.isWellFormed() && name.length > 0 && [...name].length <= 60 && Buffer.byteLength(name) <= 120, name);
+    assert.match(flow.html, new RegExp(deviceCode(deviceDigest(state.pairing, state.nonce))));
+  }
+});
+
+test('a return address that parsers read differently cannot be registered', async () => {
+  const { tunnel } = library();
+  for (const uri of ['https://claude.ai\\@evil.example/', 'https:/claude.ai/callback', 'https://claude.ai\t.evil.example/', 'https://CLAUDE.ai@evil.example/', 'https://bücher.example/', ' https://claude.ai/']) {
+    const response = await tunnel.fetch(new Request(`https://relay.example/t/${id}/oauth/register`, { method: 'POST', body: JSON.stringify({ client_name: 'x', redirect_uris: [uri] }) }));
+    assert.equal(response.status, 400, uri);
+  }
 });
