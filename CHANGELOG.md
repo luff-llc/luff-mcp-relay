@@ -13,7 +13,10 @@
   its device's tools have plain names (`plainTools`), which then count as that kind. `APP_KINDS`
   is gone. The device's tool hints pass through unchanged where the relay has no list of its own.
 - Stockpea joins with its entry (`/stockpea/mcp`, kind `kitchen`, plain tool names). The paid-access checker
-  does not know `kitchen` yet, so a charging relay must not run with it before it does.
+  does not know `kitchen` yet, so its entry has `awaitsChecker`: a charging relay has no gateway for it and never asks
+  about its kind. Only a relay with `RELAY_FREE = "development"` serves it.
+- What a chat sees before sign-in is part of an app's entry (`start`): instructions, the device tools to list, and
+  optionally a card and tools of the relay's own. Only Tawny has a start; `CHAT_START_APPS` still turns each on.
 - The sign-in page names the host it returns to; a loopback redirect matches on any port.
 - A library covered only by a rented home can prove itself to the relay with a member-signed
   Colophon call (`membership: {headers, body}` in the `entitlement` frame, body `{library, tunnel}`).

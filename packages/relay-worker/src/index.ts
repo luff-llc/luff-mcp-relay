@@ -20,7 +20,7 @@
 //   calls to the device, and so reads them in transit.
 // While no device is online, the relay can wake an iPhone or iPad with a silent push.
 import { DurableObject } from 'cloudflare:workers';
-import { notReached, RELAY_TOOLS, saveLinks, shownTools, startAnswer, startCapabilities, startsInChat, START_INSTRUCTIONS } from './start.js';
+import { type ChatStart, notReached, ownsTool, RELAY_TOOLS, saveLinks, shownTools, SIGNED_IN, startAnswer, startCapabilities, startOf, TAWNY_START } from './start.js';
 
 interface PendingReply {
   resolve: (response: Response) => void;
@@ -843,16 +843,16 @@ export default {
     }
     // Each app's gateway has its own metadata, at both the RFC 8414/9728 suffix form and under its path.
     const resourceApp = /^\/(?:\.well-known\/oauth-protected-resource\/([a-z]+)\/mcp|([a-z]+)\/\.well-known\/oauth-protected-resource(?:\/mcp)?)$/.exec(url.pathname);
-    const resourceGateway = resourceApp && appGateway(resourceApp[1] ?? resourceApp[2]);
+    const resourceGateway = resourceApp && servedApp(resourceApp[1] ?? resourceApp[2], env);
     if (resourceGateway) return withCORS(json(200, protectedResourceMetadata(origin, undefined, `/${resourceGateway.key}`)));
     const serverApp = /^\/(?:\.well-known\/(?:oauth-authorization-server|openid-configuration)\/([a-z]+)|([a-z]+)\/\.well-known\/(?:oauth-authorization-server|openid-configuration))$/.exec(url.pathname);
-    const serverGateway = serverApp && appGateway(serverApp[1] ?? serverApp[2]);
+    const serverGateway = serverApp && servedApp(serverApp[1] ?? serverApp[2], env);
     if (serverGateway) return withCORS(json(200, authorizationServerMetadata(origin, undefined, `/${serverGateway.key}`)));
     if (url.pathname === '/.well-known/openai-apps-challenge' && request.method === 'GET') {
       const challenge = (env as unknown as Record<string, string | undefined>).OPENAI_APPS_CHALLENGE;
       if (challenge) return new Response(challenge, { headers: { 'content-type': 'text/plain', 'cache-control': 'no-store' } });
     }
-    const pathApp = appGateway(/^\/([a-z]+)\//.exec(url.pathname)?.[1]);
+    const pathApp = servedApp(/^\/([a-z]+)\//.exec(url.pathname)?.[1], env);
     const basePath = pathApp ? `/${pathApp.key}` : '';
     if (url.pathname === `${basePath}/mcp` || url.pathname.startsWith(`${basePath}/oauth/`)) {
       // Taupe keeps its own Durable Object class (and state); every other app's gateway is a named
@@ -861,11 +861,11 @@ export default {
         ? (env as Env & { TAUPE_GATEWAY: DurableObjectNamespace<TaupeGateway> }).TAUPE_GATEWAY
         : env.GATEWAY;
       const gateway = namespace.get(namespace.idFromName(pathApp && pathApp.key !== 'taupe' ? `app:${pathApp.key}` : 'universal-mcp'));
-      const starts = startsInChat(chatStartApps(env), pathApp?.key);
+      const start = startOf(chatStartApps(env), pathApp);
       if (url.pathname === `${basePath}/mcp` && request.method === 'POST') {
         // Before anyone signs in, an app that starts in chats answers what needs no library.
         // Everything else gets the 401 below, which is what makes a chat app offer to connect.
-        if (starts && !request.headers.get('authorization')) {
+        if (pathApp && start && !request.headers.get('authorization')) {
           if (!(await gateway.admitDoor(`start:${request.headers.get('cf-connecting-ip') ?? 'unknown'}`, ADDRESS_PER_MINUTE))) {
             void request.body?.cancel().catch(() => {});
             return withCORS(error(429, 'rate_limited', 'Too many requests; wait a minute.'));
@@ -873,7 +873,7 @@ export default {
           const body = await boundedBody(request);
           if (body === undefined) return withCORS(error(408, 'request_timeout', 'The request body did not arrive in time.'));
           if (body === null) return withCORS(error(413, 'payload_too_large', 'Request too large.'));
-          const answered = startAnswer(readMessage(body) ?? {}, false);
+          const answered = startAnswer(readMessage(body) ?? {}, pathApp, start, false);
           if (answered === 'accepted') return withCORS(new Response(null, { status: 202 }));
           if (answered) return withCORS(json(200, answered));
           request = new Request(request.url, { method: 'POST', headers: request.headers, body });
@@ -886,7 +886,7 @@ export default {
           if (admission.status === 429) return withCORS(error(429, 'rate_limited', 'Too many requests; wait a minute.'));
           return withCORS(new Response(JSON.stringify({ error: 'invalid_token', error_description: admission.description }), {
             status: 401, headers: { 'content-type': 'application/json', 'cache-control': 'no-store',
-              'www-authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource${basePath}/mcp", error="invalid_token"${starts ? ', scope="library"' : ''}` },
+              'www-authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource${basePath}/mcp", error="invalid_token"${start ? ', scope="library"' : ''}` },
           }));
         }
       }
@@ -923,8 +923,8 @@ export class Tunnel extends DurableObject<Env> {
   /// The app whose own gateway this is (`/taupe`, `/sepia`, ...); null for the neutral Ligature wording.
   protected app: AppGatewayConfig | null = null;
   protected get appBrand(): string | null { return this.app?.brand ?? null; }
-  /// True for an app's gateway that a person can start from in a chat (CHAT_START_APPS).
-  protected get startsInChat(): boolean { return this.universal && startsInChat(chatStartApps(this.env), this.app?.key); }
+  /// What this app's gateway shows before sign-in, where a person can start from a chat (CHAT_START_APPS).
+  protected get start(): ChatStart | null { return this.universal ? startOf(chatStartApps(this.env), this.app) : null; }
   private pending = new Map<number, PendingReply>();
   private reading = 0;
   private oauthReading = 0;
@@ -1004,7 +1004,7 @@ export class Tunnel extends DurableObject<Env> {
     if (!library || await this.ctx.storage.get<string>('provenLibrary') !== library) return none;
     const kinds: string[] = [];
     let by: 'app' | 'home' | null = null, until: number | null = null, failed = false;
-    for (const kind of ['*', ...appKinds()]) {
+    for (const kind of ['*', ...appKinds(this.env)]) {
       const key = `check:${kind}`;
       let cached = await this.ctx.storage.get<{ covered: boolean; until: number; by?: 'app' | 'home' | null; paidUntil?: number | null; failed?: boolean }>(key);
       if (!cached || cached.until <= now) {
@@ -1559,13 +1559,14 @@ poll();
     if (body.length > MAX_BODY) return error(413, 'payload_too_large', 'Request too large.');
     // An app that starts in chats says what is wrong in the conversation, where the person is, and
     // keeps its handshake and tool list while the device is away.
-    const message = this.startsInChat ? readMessage(body) : null;
-    const local = message && startAnswer(message, true);
+    const { app, start } = this;
+    const message = app && start ? readMessage(body) : null;
+    const local = app && start && message && startAnswer(message, app, start, true);
     if (local && local !== 'accepted') return json(200, local);
     const away = (reason: string, detail: string): Response | null => {
-      if (!message) return null;
+      if (!app || !start || !message) return null;
       if (message.method === 'tools/call') return json(200, notReached(message.id, reason, detail));
-      const answered = startAnswer(message, false);
+      const answered = startAnswer(message, app, start, false);
       return answered === 'accepted' ? new Response(null, { status: 202 }) : answered && json(200, answered);
     };
     const access = await this.chatAccess(grant.tunnel ?? tunnel);
@@ -1754,7 +1755,7 @@ poll();
       // The library's public key lets the relay seal calls it makes for a chat app or the hosted agent.
       if (reply.key && fromBase64url(reply.key).length === 32) await this.ctx.storage.put('deviceKey', reply.key);
       // A library is an app's library once its device says so (first app wins); it never stops being one.
-      if (appGateway(reply.app) && !appGateway(await this.ctx.storage.get<string>('app'))) await this.ctx.storage.put('app', reply.app);
+      if (servedApp(reply.app, this.env) && !appGateway(await this.ctx.storage.get<string>('app'))) await this.ctx.storage.put('app', reply.app);
       await this.sendAccess(socket);
       await this.flushQueue(socket);
       await this.maybeRunHostedAgent();
@@ -1979,10 +1980,16 @@ export interface AppGatewayConfig {
   kind: string; kindWords: string; namespaces: string[];
   /// Where the app shows its codes and connected chat apps, when not where the suite's apps do.
   place?: string;
+  /// What a chat shows before the person signs in; used only where CHAT_START_APPS names the app.
+  start?: ChatStart;
+  /// True until LUFF's checker knows `kind`. A charging relay then has no gateway for the app and
+  /// never asks about its kind, so the entry can't upset the other apps' paid access.
+  awaitsChecker?: boolean;
 }
 /// The kinds of data the apps' purchases cover, one each (Mike, 5 December 2026: "App buys access
 /// for certain type of data and rented home gets full library").
-const appKinds = (): string[] => Object.values(APP_GATEWAYS).map(app => app.kind);
+/// Given the environment, only the kinds that relay may ask the checker about.
+const appKinds = (env?: unknown): string[] => Object.values(APP_GATEWAYS).filter(app => env === undefined || served(app, env)).map(app => app.kind);
 /// The kind a tool reads: from its Colophon namespace, or for an app with plain tool names the
 /// app's own. Null for `library__` tools, which every covered library may use, and 'other' for a
 /// namespace no app's purchase names.
@@ -2159,6 +2166,7 @@ export class Gateway extends Tunnel {
     if ((appGateway(await device.appName())?.key ?? null) !== (this.app?.key ?? null)) {
       return { status: 403, body: JSON.stringify({ error: 'wrong_app', message: 'This library is for another app.' }) };
     }
+    const start = this.start;
     let message: { jsonrpc?: string; id?: unknown; method?: string; params?: { name?: string; arguments?: unknown } } | undefined;
     const covered = path === '/mcp' ? (await device.coveredKinds())?.kinds ?? null : null;
     if (path === '/mcp') {
@@ -2166,13 +2174,13 @@ export class Gateway extends Tunnel {
       if (!message || Array.isArray(message) || message.jsonrpc !== '2.0' || typeof message.method !== 'string') {
         return { status: 400, body: JSON.stringify({ error: 'invalid_request' }) };
       }
-      const savesLinks = this.startsInChat && message.params?.name === 'save_links';
+      const savesLinks = message.params?.name === 'save_links' && ownsTool(start, 'save_links');
       if (!['initialize', 'ping', 'notifications/initialized', 'tools/list', 'tools/call'].includes(message.method)
         || (message.method === 'tools/call' && (typeof message.params?.name !== 'string' || !this.toolAllowed(savesLinks ? 'reading.saved__capture' : message.params.name, covered)))) {
         return { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: message.id ?? null, error: { code: -32601, message: this.appBrand ? `This tool or method is not available through this ${this.appBrand} connector.` : 'This tool or method is not available through Ligature.' } }) };
       }
     }
-    if (this.startsInChat && message?.method === 'tools/call' && message.params?.name === 'save_links') {
+    if (message?.method === 'tools/call' && message.params?.name === 'save_links' && ownsTool(start, 'save_links')) {
       return this.saveLinks(message.id, message.params.arguments, device, headers);
     }
     // Exactly one attempt. A disconnected device or lost response must never
@@ -2188,15 +2196,15 @@ export class Gateway extends Tunnel {
           return {
             ...tool, ...(known?.title ? { title: known.title } : {}),
             ...(known ? { annotations: { ...known, destructiveHint: false } } : {}),
-            securitySchemes: [{ type: 'oauth2', scopes: ['library'] }],
+            securitySchemes: SIGNED_IN,
           };
         });
-        if (this.startsInChat) result.result.tools = shownTools(result.result.tools);
+        if (start) result.result.tools = shownTools(start, result.result.tools);
       }
       if (message?.method === 'initialize' && result.result) {
         result.result.instructions = this.connectorInstructions;
-        result.result.capabilities = { tools: result.result.capabilities?.tools ?? {}, ...(this.startsInChat ? startCapabilities() : {}) };
-        if (this.startsInChat) result.result.instructions = `${START_INSTRUCTIONS} ${this.connectorInstructions}`;
+        result.result.capabilities = { tools: result.result.capabilities?.tools ?? {}, ...(start ? startCapabilities(start) : {}) };
+        if (start) result.result.instructions = `${start.instructions} ${this.connectorInstructions}`;
       }
       return { status: reply.status, body: JSON.stringify(result) };
     }
@@ -2231,15 +2239,21 @@ export const APP_GATEWAYS: Record<string, AppGatewayConfig> = {
   sepia: { key: 'sepia', kind: 'books', kindWords: 'books', namespaces: ['reading.books', 'reading.projects'], brand: 'Sepia', relayName: 'Ligature', devices: 'iPhone',
     scopes: ['library.read', 'library.propose'], resourceName: 'Sepia library', tools: null, instructions: appInstructions('Sepia', 'book library and reading journal') },
   tawny: { key: 'tawny', kind: 'saved', kindWords: 'saved links', namespaces: ['reading.saved'], brand: 'Tawny', relayName: 'Ligature', devices: 'iPhone',
-    scopes: ['library.read', 'library.propose'], resourceName: 'Tawny library', tools: null, instructions: appInstructions('Tawny', 'read-later library') },
+    scopes: ['library.read', 'library.propose'], resourceName: 'Tawny library', tools: null, instructions: appInstructions('Tawny', 'read-later library'), start: TAWNY_START },
   fawn: { key: 'fawn', kind: 'notes', kindWords: 'notes', namespaces: ['notes', 'marks', 'connections'], brand: 'Fawn', relayName: 'Ligature', devices: 'iPhone, iPad or Mac',
     scopes: ['library.read', 'library.propose'], resourceName: 'Fawn library', tools: null, instructions: appInstructions('Fawn', 'notes workspace') },
-  // The checker does not know `kitchen` yet: do not run a charging relay with this entry before it does.
   stockpea: { key: 'stockpea', kind: 'kitchen', kindWords: 'groceries', namespaces: ['kitchen'], plainTools: true, brand: 'Stockpea', relayName: 'Ligature', devices: 'iPhone',
-    scopes: ['library.read', 'library.propose'], resourceName: 'Stockpea kitchen', tools: null, instructions: STOCKPEA_INSTRUCTIONS },
+    scopes: ['library.read', 'library.propose'], resourceName: 'Stockpea kitchen', tools: null, instructions: STOCKPEA_INSTRUCTIONS, awaitsChecker: true },
 };
 export function appGateway(key: unknown): AppGatewayConfig | null {
   return typeof key === 'string' && Object.hasOwn(APP_GATEWAYS, key) ? APP_GATEWAYS[key] : null;
+}
+
+/// The app where this relay serves it: a charging relay leaves out one the checker can't answer for.
+const served = (app: AppGatewayConfig, env: unknown): boolean => !(app.awaitsChecker && charging(env));
+export function servedApp(key: unknown, env: unknown): AppGatewayConfig | null {
+  const app = appGateway(key);
+  return app && served(app, env) ? app : null;
 }
 
 export class TaupeGateway extends Gateway {

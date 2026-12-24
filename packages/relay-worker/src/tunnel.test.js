@@ -137,6 +137,9 @@ test('a rented home covers every kind; answers are cached, a refusal for five mi
   const asked = calls.length;
   await tunnel.coveredKinds();
   assert.equal(calls.length, asked, 'cached');
+  const apart = fakeChecker({});
+  await tunnelWith({ RELAY_FREE: undefined, ...CHECK }, { app: 'tawny', library: 'lib-1', provenLibrary: 'lib-1' }).tunnel.coveredKinds();
+  assert.deepEqual(apart.map(call => call.body.kind), ['*', 'podcasts', 'books', 'saved', 'notes'], 'a kind the checker does not know yet is never asked about');
   assert.ok(store.get('check:*').until <= Date.now() + 3600_000, 'a covered answer is kept at most an hour');
 
   const refused = tunnelWith({ RELAY_FREE: undefined, ...CHECK }, { app: 'tawny', library: 'lib-9', provenLibrary: 'lib-9' });

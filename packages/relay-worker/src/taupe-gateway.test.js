@@ -736,3 +736,41 @@ test('Stockpea’s plain tools are its own data, and a purchase for another app 
   assert.deepEqual(app.scopes, ['library.read', 'library.propose']);
   assert.match(relay.accessNeeded(app, { code: 'otherKind', kinds: ['podcasts'] }), /covers podcasts, not groceries in Stockpea\./);
 });
+
+test('any app can say what a chat sees before signing in; without a card or tools of its own, every call is a 401', async () => {
+  relay.APP_GATEWAYS.pantry = { key: 'pantry', brand: 'Pantry', relayName: 'Ligature', devices: 'iPhone', scopes: ['library.read'], resourceName: 'Pantry', instructions: 'Synthetic.',
+    tools: null, plainTools: true, kind: 'pantry', kindWords: 'groceries', namespaces: ['pantry'],
+    start: { instructions: 'Pantry needs sign-in.', before: [{ name: 'see_shelf', title: 'See the shelf', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true }, securitySchemes: [{ type: 'noauth' }] }] } };
+  try {
+    const h = harness({ app: 'pantry' });
+    await h.ready;
+    assert.equal((await h.call('/pantry/mcp', message('tools/list'))).status, 401, 'off until an operator names it');
+    await startingInChats(async () => {
+      const ask = async (method, params) => (await (await h.call('/pantry/mcp', message(method, params))).json()).result;
+      const hello = await ask('initialize', {});
+      assert.deepEqual([hello.serverInfo.title, hello.instructions, hello.capabilities], ['Pantry', 'Pantry needs sign-in.', { tools: {} }]);
+      const { tools } = await ask('tools/list');
+      assert.deepEqual(tools.map(tool => [tool.name, tool.securitySchemes[0].type]), [['see_shelf', 'oauth2']], 'an entry cannot open a device tool without sign-in');
+      assert.deepEqual((await ask('resources/list')).resources, []);
+      for (const name of ['see_shelf', 'links_to_save', 'save_links']) {
+        assert.equal((await h.call('/pantry/mcp', message('tools/call', { name, arguments: { links: [{ url: 'https://example.com' }] } }))).status, 401, name);
+      }
+      assert.equal((await h.call('/tawny/mcp', message('tools/list'))).status, 401, 'another app stays off');
+    }, 'pantry');
+    assert.equal(h.state.mcp.length, 0);
+  } finally { delete relay.APP_GATEWAYS.pantry; }
+});
+
+test('a charging relay has no Stockpea gateway while the checker does not know its kind; a development relay has one', async () => {
+  const paths = ['/stockpea/mcp', '/.well-known/oauth-protected-resource/stockpea/mcp', '/.well-known/oauth-authorization-server/stockpea'];
+  const status = async h => Promise.all(paths.map(async path => (await h.call(path, path.endsWith('stockpea/mcp') && path.startsWith('/stockpea') ? message('tools/list') : {})).status));
+  const free = harness({ app: 'stockpea' });
+  await free.ready;
+  assert.deepEqual(await status(free), [401, 200, 200]);
+  assert.equal(await free.libraries.get(tunnelId).tunnel.appName(), 'stockpea');
+  assert.equal(relay.servedApp('stockpea', {}), null, 'charging is the default');
+  assert.equal(relay.servedApp('tawny', {}).key, 'tawny');
+  const defaults = globalThis.RELAY_TEST_DEFAULTS, was = defaults.RELAY_FREE;
+  defaults.RELAY_FREE = undefined;
+  try { assert.deepEqual(await status(free), [404, 404, 404]); } finally { defaults.RELAY_FREE = was; }
+});

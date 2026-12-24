@@ -108,10 +108,13 @@ the `OPENAI_APPS_CHALLENGE` secret; it is unrelated to OAuth.
 
 To add an app, add its entry to `APP_GATEWAYS`; nothing else names it. Its `kind` must be known to
 the checker before a charging relay runs with it, because every library is asked about every kind.
-**The checker does not know `kitchen` yet**, so a charging relay must not run with Stockpea's entry until it does.
+Until it is, the entry says `awaitsChecker: true`: a charging relay then answers 404 for that app and never
+asks about its kind. Stockpea's entry says so, because the checker does not know `kitchen` yet. Remove the
+line once it does.
 
 `CHAT_START_APPS` (optional, off by default) names the app gateways a person can start from in a
-chat, such as `tawny`. Without a bearer key such a gateway answers `initialize`, `tools/list`, the
+chat, such as `tawny`. The app's entry says what is shown (`start`); an app without one stays closed.
+Without a bearer key such a gateway answers `initialize`, `tools/list` and, for Tawny, the
 card resource and `links_to_save`; none of these reaches a device or stores anything. All other
 calls get a 401. With a key, every library call still goes to the device, which decides.
 
