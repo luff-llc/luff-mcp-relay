@@ -730,7 +730,8 @@ test('Stockpea’s plain tools are its own data, and a purchase for another app 
   for (const name of [
     'look_in_kitchen', 'see_shopping_list', 'what_to_get_at_store', 'see_usual_purchases', 'see_receipts', 'what_can_i_cook', 'read_recipe',
     'see_week', 'add_groceries', 'update_grocery', 'remove_grocery', 'add_to_list', 'remove_from_list', 'set_in_basket', 'review_put_away',
-    'put_basket_away', 'save_receipt', 'save_recipe', 'add_missing_ingredients', 'plan_meal', 'remove_planned_meal', 'undo'
+    'put_basket_away', 'save_receipt', 'save_recipe', 'add_missing_ingredients', 'plan_meal', 'remove_planned_meal', 'undo',
+    'what_to_use_first', 'take_meal_idea', 'set_staple'
   ]) assert.equal(relay.kindOfTool(name, app), 'kitchen', name);
   assert.equal(relay.kindOfTool('add_to_list', relay.appGateway('tawny')), 'other');
   assert.deepEqual(app.scopes, ['library.read', 'library.propose']);
@@ -773,4 +774,19 @@ test('a charging relay has no Stockpea gateway while the checker does not know i
   const defaults = globalThis.RELAY_TEST_DEFAULTS, was = defaults.RELAY_FREE;
   defaults.RELAY_FREE = undefined;
   try { assert.deepEqual(await status(free), [404, 404, 404]); } finally { defaults.RELAY_FREE = was; }
+});
+
+test('Stockpea shows five of its tools before sign-in, and calling any of them asks the person to connect', async () => {
+  const h = harness({ app: 'stockpea' });
+  await h.ready;
+  await startingInChats(async () => {
+    const { tools } = (await (await h.call('/stockpea/mcp', message('tools/list'))).json()).result;
+    assert.deepEqual(tools.map(tool => tool.name), ['look_in_kitchen', 'see_shopping_list', 'what_to_get_at_store', 'add_to_list', 'save_receipt']);
+    for (const tool of tools) {
+      assert.ok(tool.title && tool.description && tool.inputSchema.type === 'object' && typeof tool.annotations.readOnlyHint === 'boolean', tool.name);
+      assert.equal(tool.securitySchemes[0].type, 'oauth2', tool.name);
+      assert.equal((await h.call('/stockpea/mcp', message('tools/call', { name: tool.name, arguments: {} }))).status, 401, tool.name);
+    }
+  }, 'stockpea');
+  assert.equal(h.state.mcp.length, 0, 'no device was asked');
 });

@@ -9,5 +9,7 @@ const inline = async name => { const text = await read(name); return () => text;
 
 export async function workerSource() {
   const start = (await read('./start.ts')).replace(IMPORT('card'), await inline('./card.ts'));
-  return (await read('./index.ts')).replace(IMPORT('start'), () => start.replace(/^export /gm, ''));
+  const stockpea = (await read('./stockpea-start.ts')).replace(/^import type .*$/m, '');
+  return (await read('./index.ts')).replace(IMPORT('start'), () => start.replace(/^export /gm, ''))
+    .replace(IMPORT('stockpea-start'), () => stockpea.replace(/^export /gm, ''));
 }

@@ -16,7 +16,8 @@
   does not know `kitchen` yet, so its entry has `awaitsChecker`: a charging relay has no gateway for it and never asks
   about its kind. Only a relay with `RELAY_FREE = "development"` serves it.
 - What a chat sees before sign-in is part of an app's entry (`start`): instructions, the device tools to list, and
-  optionally a card and tools of the relay's own. Only Tawny has a start; `CHAT_START_APPS` still turns each on.
+  optionally a card and tools of the relay's own. Tawny and Stockpea have a start; Stockpea's shows five of its
+  device's tools and answers none of them. `CHAT_START_APPS` still turns each on.
 - The sign-in page names the host it returns to; a loopback redirect matches on any port.
 - A library covered only by a rented home can prove itself to the relay with a member-signed
   Colophon call (`membership: {headers, body}` in the `entitlement` frame, body `{library, tunnel}`).
