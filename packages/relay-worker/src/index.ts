@@ -76,9 +76,17 @@ interface Authorization {
   clientId: string; redirectUri: string; challenge: string; state: string | null; scopes: string[];
   pairing: string; secret: string; code: string; expires: number; resource: string; tunnel: string;
 }
-interface AuthorizationCode { token: string; name: string; clientId: string; redirectUri: string; challenge: string; expires: number; resource?: string; tunnel?: string }
-interface Grant { token: string; clientId: string; name: string; created: number; resource?: string; tunnel?: string }
+interface AuthorizationCode { token: string; scopes?: string[]; name: string; clientId: string; redirectUri: string; challenge: string; expires: number; resource?: string; tunnel?: string }
+interface Grant { token: string; scopes?: string[]; clientId: string; name: string; created: number; resource?: string; tunnel?: string }
 interface Session { grant: string; expires: number }
+/// A scope the device names (`library.read`), as opposed to the relay's own `library`.
+const DEVICE_SCOPE = /^[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)+$/;
+/// What the device says it allowed, known to the relay or not, to repeat to the chat app. It is only ever
+/// repeated: no tool, call or decision here depends on it, and the device checks every request itself.
+function deviceScopes(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.filter((scope): scope is string => typeof scope === 'string' && scope.length <= 64 && DEVICE_SCOPE.test(scope)))].slice(0, 16);
+}
 interface ConnectorSelection { url: string; expires: number }
 
 const MAX_BODY = 2_000_000;
@@ -1276,7 +1284,8 @@ export class Tunnel extends DurableObject<Env> {
       return Response.redirect(target.toString(), 302);
     };
     if (!this.validResource(query, this.resource(tunnel))) return back('invalid_target');
-    if ((query.get('scope') ?? 'library').split(' ').some(scope => scope !== 'library')) return back('invalid_scope');
+    // A chat app may ask again for the scopes it was told it has. Asking changes nothing: the person chooses on the device.
+    if ((query.get('scope') ?? 'library').split(' ').some(scope => scope !== 'library' && !DEVICE_SCOPE.test(scope))) return back('invalid_scope');
     if (query.get('response_type') !== 'code' || query.get('code_challenge_method') !== 'S256' || !/^[A-Za-z0-9_-]{43}$/.test(query.get('code_challenge') ?? '')) {
       return back('invalid_request');
     }
@@ -1377,7 +1386,7 @@ poll();
       const app = this.universal ? this.app : appGateway(await this.appName());
       return json(200, { message: `${accessNeeded(app, await this.chatAccess(request.tunnel))} Then start again from the app you are connecting.`, done: true });
     }
-    let state: { state?: string; token?: string } | null;
+    let state: { state?: string; token?: string; scopes?: unknown } | null;
     const unreadable = `Could not read your device’s response. ${this.appBrand ? `Open ${this.appBrand}` : 'Check the device that holds your library'} and start again.`;
     try { state = JSON.parse(polled.body); } catch { state = null; }
     if (!state) return json(200, { message: unreadable, done: true });
@@ -1392,7 +1401,7 @@ poll();
         const current = await storage.get<Authorization>(key);
         if (!current || current.expires < Date.now()) return false;
         await storage.put<AuthorizationCode>(`code:${await s256(code)}`, {
-          token: state.token!, name: client?.name ?? 'Chat app', clientId: current.clientId, redirectUri: current.redirectUri,
+          token: state.token!, scopes: deviceScopes(state.scopes), name: client?.name ?? 'Chat app', clientId: current.clientId, redirectUri: current.redirectUri,
           challenge: current.challenge, expires: Date.now() + 5 * 60_000, resource: current.resource, tunnel: current.tunnel,
         });
         await storage.delete(key);
@@ -1468,11 +1477,11 @@ poll();
     return this.authorize(new URL(selected.url), tunnelID, true);
   }
 
-  private async issue(grant: string): Promise<Response> {
+  private async issue(grant: string, scopes: string[] = []): Promise<Response> {
     const access = randomToken('mca_'), refresh = randomToken('mcr_');
     await this.ctx.storage.put<Session>(`access:${await s256(access)}`, { grant, expires: Date.now() + ACCESS_TTL_S * 1000 });
     await this.ctx.storage.put<Session>(`refresh:${await s256(refresh)}`, { grant, expires: Date.now() + REFRESH_TTL_S * 1000 });
-    return json(200, { access_token: access, token_type: 'Bearer', expires_in: ACCESS_TTL_S, refresh_token: refresh, scope: 'library' });
+    return json(200, { access_token: access, token_type: 'Bearer', expires_in: ACCESS_TTL_S, refresh_token: refresh, scope: ['library', ...scopes].join(' ') });
   }
 
   private async token(request: Request, tunnel: string): Promise<Response> {
@@ -1502,8 +1511,8 @@ poll();
       });
       if (!code) return invalid('The code expired or the client, redirect, resource or verifier does not match.');
       const grant = randomToken('');
-      await this.ctx.storage.put<Grant>(`grant:${grant}`, { token: code.token, clientId: code.clientId, name: code.name, created: Date.now(), resource, tunnel: code.tunnel ?? tunnel });
-      return this.issue(grant);
+      await this.ctx.storage.put<Grant>(`grant:${grant}`, { token: code.token, scopes: code.scopes, clientId: code.clientId, name: code.name, created: Date.now(), resource, tunnel: code.tunnel ?? tunnel });
+      return this.issue(grant, code.scopes);
     }
     if (form.get('grant_type') === 'refresh_token') {
       const key = `refresh:${await s256(form.get('refresh_token') ?? '')}`;
@@ -1518,7 +1527,7 @@ poll();
       if (!session) {
         return invalid('Connect the app again.');
       }
-      return this.issue(session.grant);
+      return this.issue(session.grant, (await this.ctx.storage.get<Grant>(`grant:${session.grant}`))?.scopes);
     }
     return json(400, { error: 'unsupported_grant_type' });
   }

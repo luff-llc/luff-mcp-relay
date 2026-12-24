@@ -82,7 +82,7 @@ function harness({ paywall = false, app = 'taupe' } = {}) {
     } else if (method === 'GET' && path === '/api/v1/pairings/pair-1') {
       assert.equal(headers['x-pairing-secret'], 'pair-secret');
       reply = { status: 200, body: JSON.stringify(state.approved
-        ? { state: 'approved', token: 'mrg_taupe_device_key' }
+        ? { state: 'approved', token: 'mrg_taupe_device_key', ...state.allowed }
         : { state: state.revoked ? 'denied' : 'pending' }) };
     } else if (path === '/mcp') {
       const message = JSON.parse(body);
@@ -439,6 +439,39 @@ async function sepiaAuthorization(h, code = taupeCode) {
     body: new URLSearchParams({ request: nonce, connector: code }).toString() });
   return { client, resource, selectorHTML, selected, selectedHTML: await selected.text() };
 }
+
+test('scopes the device names are repeated to the chat app, unknown ones too, and give nothing by themselves', async () => {
+  const h = harness({ app: 'sepia' });
+  await h.ready;
+  h.state.allowed = { scopes: ['library.read', 'library.save', 'library.save', 'library', 'bad scope', 'x".y', 7, `library.${'a'.repeat(80)}`], save: ['reading.books'] };
+  h.state.tools = [{ name: 'reading.books__list', inputSchema: { type: 'object' } }];
+  const { client, resource, selectedHTML } = await sepiaAuthorization(h);
+  h.state.approved = true;
+  const approved = await (await h.call(`/sepia/oauth/authorize/status?request=${/request=([^"&]+)/.exec(selectedHTML)?.[1]}`)).json();
+  const ask = body => h.call('/sepia/oauth/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ client_id: client.client_id, resource, ...body }).toString() });
+  const tokens = await (await ask({ grant_type: 'authorization_code', code: new URL(approved.redirect).searchParams.get('code'), redirect_uri: callback, code_verifier: verifier })).json();
+  assert.equal(tokens.scope, 'library library.read library.save');
+  const refreshed = await (await ask({ grant_type: 'refresh_token', refresh_token: tokens.refresh_token })).json();
+  assert.equal(refreshed.scope, tokens.scope, 'a refresh says the same');
+
+  const mcp = message => h.call('/sepia/mcp', { method: 'POST', headers: { authorization: `Bearer ${refreshed.access_token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, ...message }) });
+  const listed = await (await mcp({ method: 'tools/list' })).json();
+  assert.deepEqual(listed.result.tools.map(tool => tool.name), ['reading.books__list'], 'no tool is offered because of a scope');
+  assert.deepEqual(listed.result.tools[0].securitySchemes ?? [{ type: 'oauth2', scopes: ['library'] }], [{ type: 'oauth2', scopes: ['library'] }]);
+  assert.equal(h.state.mcp.at(-1).headers.authorization, 'Bearer mrg_taupe_device_key', 'the device still decides, by its own key');
+
+  // Signing in again with the scopes it was told: accepted, and the device is asked for the app's usual access only.
+  const again = new URLSearchParams({ response_type: 'code', client_id: client.client_id, redirect_uri: callback, code_challenge: challenge,
+    code_challenge_method: 'S256', resource, scope: tokens.scope, state: 's' });
+  const page = await h.call(`/sepia/oauth/authorize?${again}`);
+  assert.equal(page.status, 200);
+  const nonce = /name="request" value="([^"]+)"/.exec(await page.text())?.[1];
+  await h.call('/sepia/oauth/authorize', { method: 'POST', headers: { origin, 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ request: nonce, connector: taupeCode }).toString() });
+  assert.deepEqual(h.state.pairing.scopes, ['library.read', 'library.propose']);
+});
 
 test('Sepia has its own gateway at /sepia: its own wording and scopes, and the device lists its own tools', async () => {
   const h = harness({ app: 'sepia' });

@@ -58,7 +58,8 @@ OAuth pairing uses `POST /api/v1/pairings` with name/client/scopes, followed by
 explicit consent, verify `x-marginalia-chat-proof` against its library secret and
 return a separately scoped agent key only after approval. Results include `id`,
 `secret`, human verification `code`, `state`, `token`, `scopes`. Never return the
-library secret. OAuth and Node pairing have different provenance. Read the
+library secret. The relay repeats well-formed `scopes` (dotted names, at most 16) to the
+chat app in its token response, known or not, and never acts on them. OAuth and Node pairing have different provenance. Read the
 [Worker](../packages/relay-worker/src/index.ts) and synthetic tests before
 implementing compatibility.
 
