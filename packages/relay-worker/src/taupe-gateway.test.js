@@ -220,7 +220,8 @@ test('Taupe universal OAuth completes DCR, code selection, device approval, toke
   assert.doesNotMatch(picked.selectorHTML, /Marginalia/i);
   assert.doesNotMatch(picked.selectedHTML, /Marginalia/i);
   assert.match(picked.selectedHTML, /\/taupe\/oauth\/authorize\/status\?request=/);
-  assert.equal(h.state.pairing.client.includes('Taupe Tunnel'), true);
+  assert.equal(h.state.pairing.client, client.client_id);
+  assert.match(picked.selectedHTML, /through Taupe Tunnel, which can read what it sends and receives/);
   assert.equal(h.state.pairing.scopes.join(','), 'library.read,library.text');
 
   const listedResponse = await h.call('/taupe/mcp', h.mcp(tokens.access_token, 'tools/list'));
@@ -506,7 +507,8 @@ test('Sepia has its own gateway at /sepia: its own wording and scopes, and the d
   assert.match(selectedHTML, /Allow Synthetic Chat in Sepia/);
   assert.doesNotMatch(selectorHTML + selectedHTML, /Taupe|Marginalia/i);
   assert.deepEqual(h.state.pairing.scopes, ['library.read', 'library.propose']);
-  assert.match(h.state.pairing.client, /Ligature/);
+  assert.equal(h.state.pairing.client, client.client_id);
+  assert.match(selectedHTML, /through Ligature, which can read what it sends and receives/);
 
   const requestId = /request=([^"&]+)/.exec(selectedHTML)?.[1];
   h.state.approved = true;

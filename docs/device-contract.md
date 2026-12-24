@@ -53,12 +53,29 @@ tags, timestamps/replay rules, authentication and scopes before execution. The
 exported `openRequest` is a fixture primitive; it supplies no authorization or
 replay persistence.
 
-OAuth pairing uses `POST /api/v1/pairings` with name/client/scopes, followed by
+OAuth pairing uses `POST /api/v1/pairings` with the sign-in's details, followed by
 `GET /api/v1/pairings/<id>` carrying `x-pairing-secret`. The device must show
 explicit consent, verify `x-marginalia-chat-proof` against its library secret and
-return a separately scoped agent key only after approval. Results include `id`,
-`secret`, human verification `code`, `state`, `token`, `scopes`. Never return the
-library secret. The relay repeats well-formed `scopes` (dotted names, at most 16) to the
+return a separately scoped agent key only after approval. Never return the library secret.
+
+The details are `name`, `client` (the client ID), `redirect` (the exact address the person
+returns to), `challenge` (the S256 PKCE challenge) and `scopes`. The device answers `id`,
+`secret` and `nonce`: at least 128 fresh random bits, made after it has the details, as
+22 to 128 characters of `A-Z a-z 0-9 _ -`. Both sides then make the code themselves:
+
+1. SHA-256 over `colophon/chat-sign-in/1`, a line feed, and the canonical JSON (RFC 8785) of
+   `name`, `client`, `redirect`, `challenge`, `scopes` (sorted, each once), `ends` (null here)
+   and `nonce`.
+2. The first 12 hex digits as a number, modulo 1,000,000, written `000-000`.
+
+The device shows that code and the return address. The approved answer carries `state`,
+`token`, `scopes` and `digest`, the hash above as 64 lower-case hex digits; the relay refuses
+an approval with any other digest. A device that sends no `nonce` makes its own `code` and
+returns no `digest`; the page then shows that code. A `nonce` the relay can't use is an error,
+never a reason to show the device's `code`. None of this protects against a dishonest relay,
+which draws the page.
+
+The relay repeats well-formed `scopes` (dotted names, at most 16) to the
 chat app in its token response, known or not, and never acts on them; `save`, the sections beside `library.save` (at most 16), goes the
 same way. OAuth and Node pairing have different provenance. Read the
 [Worker](../packages/relay-worker/src/index.ts) and synthetic tests before

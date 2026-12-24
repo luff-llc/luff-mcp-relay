@@ -20,6 +20,7 @@
 //   calls to the device, and so reads them in transit.
 // While no device is online, the relay can wake an iPhone or iPad with a silent push.
 import { DurableObject } from 'cloudflare:workers';
+import { chatName, codeOf, isNonce, plainAddress, signInDigest } from './sign-in.js';
 import { addPageOf, type ChatStart, notReached, ownsTool, RELAY_TOOLS, saveLinks, shownTools, SIGNED_IN, startAnswer, startCapabilities, startOf, TAWNY_START } from './start.js';
 import { STOCKPEA_START } from './stockpea-start.js';
 
@@ -74,7 +75,9 @@ function pushTopics(settings: Record<string, string | undefined>): string[] {
 interface OAuthClient { name: string; redirectUris: string[]; created: number }
 interface Authorization {
   clientId: string; redirectUri: string; challenge: string; state: string | null; scopes: string[];
-  pairing: string; secret: string; code: string; expires: number; resource: string; tunnel: string;
+  pairing: string; secret: string; expires: number; resource: string; tunnel: string;
+  /// What the device was told and the nonce it answered; absent for a device that made the code by itself.
+  signIn?: { name: string; asked: string[]; nonce: string };
 }
 interface AuthorizationCode { token: string; scopes?: string[]; save?: string[]; name: string; clientId: string; redirectUri: string; challenge: string; expires: number; resource?: string; tunnel?: string }
 interface Grant { token: string; scopes?: string[]; save?: string[]; clientId: string; name: string; created: number; resource?: string; tunnel?: string }
@@ -1176,7 +1179,7 @@ export class Tunnel extends DurableObject<Env> {
     const redirectUris = (body.redirect_uris ?? []).filter(uri => {
       try {
         const parsed = new URL(uri);
-        return !parsed.username && !parsed.password && !parsed.hash && (parsed.protocol === 'https:' || (parsed.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(parsed.hostname)));
+        return plainAddress(uri) && !parsed.username && !parsed.password && !parsed.hash && (parsed.protocol === 'https:' || (parsed.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(parsed.hostname)));
       } catch { return false; }
     });
     if (!redirectUris.length || redirectUris.length !== (body.redirect_uris ?? []).length || redirectUris.length > 10) {
@@ -1209,7 +1212,7 @@ export class Tunnel extends DurableObject<Env> {
       await this.ctx.storage.delete(unused[0]);
     }
     const clientId = randomToken('mcc_');
-    const name = String(body.client_name ?? 'Chat app').replace(/[\u0000-\u001f]/g, '').slice(0, 60) || 'Chat app';
+    const name = chatName(body.client_name);
     await this.ctx.storage.put<OAuthClient>(`client:${clientId}`, { name, redirectUris, created: Date.now() });
     return json(201, {
       client_id: clientId, client_name: name, redirect_uris: redirectUris, token_endpoint_auth_method: 'none',
@@ -1279,7 +1282,7 @@ export class Tunnel extends DurableObject<Env> {
     const clientId = query.get('client_id') ?? '';
     const client = await this.ctx.storage.get<OAuthClient>(`client:${clientId}`);
     const redirectUri = query.get('redirect_uri') ?? '';
-    if (!client || !client.redirectUris.some(uri => sameRedirect(uri, redirectUri))) {
+    if (!client || !plainAddress(redirectUri) || !client.redirectUris.some(uri => sameRedirect(uri, redirectUri))) {
       return this.page('App not registered', '<h1>This app is not registered</h1><p>Start again from the app you are connecting.</p>', 400);
     }
     const back = (error: string) => {
@@ -1330,41 +1333,47 @@ ${card}`, 200, 'same-origin');
         ? this.page(`Open ${app.brand}`, `<h1>Open ${app.brand}</h1><p>To connect <b>${escapeHTML(client.name)}</b>, open ${app.brand} on your ${app.devices}, then ${retryLink}.</p>`, 503)
         : this.page('Device offline', `<h1>Your device is offline</h1><p>Connect the device that holds your library.</p><p>${retryLink}</p>`, 503);
     }
-    const opened = await this.sealedCall('POST', '/api/v1/pairings', { 'content-type': 'application/json' }, JSON.stringify({
-      name: client.name, client: app
-        ? `Chat app through ${app.relayName}. The relay can read what this app sends and receives.`
-        : 'Chat app through Ligature. Ligature can read what this app sends and receives.',
-      scopes: app ? app.scopes : ['library.read', 'library.text', 'library.add', 'insights.write', ...(this.universal ? ['suggestions.write'] : [])],
-    }), tunnel);
+    const name = chatName(client.name);
+    const asked = app ? app.scopes : ['library.read', 'library.text', 'library.add', 'insights.write', ...(this.universal ? ['suggestions.write'] : [])];
+    const challenge = query.get('code_challenge') ?? '';
+    const opened = await this.sealedCall('POST', '/api/v1/pairings', { 'content-type': 'application/json' },
+      JSON.stringify({ name, client: clientId, redirect: redirectUri, challenge, scopes: asked }), tunnel);
     if (opened?.status === 402) return tunnelRequiredPage(app, await this.chatAccess(tunnel));
     if (opened && [429, 503, 504].includes(opened.status)) {
       return app
         ? this.page(`Open ${app.brand}`, `<h1>Could not reach ${app.brand}</h1><p>Open ${app.brand} on your device, then ${retryLink}.</p>`, opened.status)
         : this.page('Device unavailable', `<h1>Could not reach your device</h1><p>Check that the device that holds your library is connected.</p><p>${retryLink}</p>`, opened.status);
     }
-    let pairing: { id: string; code: string; secret: string } | null = null;
+    let pairing: { id: string; code?: unknown; nonce?: unknown; secret: string } | null = null;
     try { if (opened?.status === 200) pairing = JSON.parse(opened.body); } catch { /* Show an actionable device error below. */ }
-    if (!pairing || typeof pairing.id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(pairing.id) || typeof pairing.code !== 'string' || typeof pairing.secret !== 'string') {
+    // The device adds a nonce and the page makes the code. One without a nonce made its own code, and that is shown. A
+    // nonce that can't be used never falls back to a code the device sent.
+    const nonce = pairing && isNonce(pairing.nonce) ? pairing.nonce : undefined;
+    const code = !pairing ? undefined
+      : nonce ? codeOf(await signInDigest({ name, client: clientId, redirect: redirectUri, challenge, scopes: asked, ends: null, nonce }))
+      : pairing.nonce === undefined ? pairing.code : undefined;
+    if (!pairing || typeof pairing.id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(pairing.id) || typeof code !== 'string' || typeof pairing.secret !== 'string') {
       return app
         ? this.page(app.brand, `<h1>Could not ask your device</h1><p>Too many requests may be waiting for approval. Open ${app.brand}, answer them, then ${retryLink}.</p>`, 503)
         : this.page('Approval unavailable', `<h1>Could not ask your device</h1><p>Answer any pending requests on the device that holds your library.</p><p>${retryLink}</p>`, 503);
     }
     const id = randomToken('');
     await this.ctx.storage.put<Authorization>(`authz:${id}`, {
-      clientId, redirectUri, challenge: query.get('code_challenge') ?? '', state: query.get('state'),
-      scopes: ['library'], pairing: pairing.id, secret: pairing.secret, code: pairing.code, expires: Date.now() + 10 * 60_000, resource: this.resource(tunnel), tunnel,
+      clientId, redirectUri, challenge, state: query.get('state'),
+      scopes: ['library'], pairing: pairing.id, secret: pairing.secret, expires: Date.now() + 10 * 60_000, resource: this.resource(tunnel), tunnel,
+      ...(nonce ? { signIn: { name, asked, nonce } } : {}),
     });
     const status = `${this.universal ? this.universalBasePath : `/t/${tunnel}`}/oauth/authorize/status?request=${encodeURIComponent(id)}`;
     const lead = app
       ? `${signInSteps(2, client.name, app.brand)}<h1>Allow ${escapeHTML(client.name)} in ${app.brand}</h1>
-<p>Open ${app.brand} on your ${app.devices}: the request is in ${placeOf(app)}. Check it shows this code, then choose <b>Allow</b>${app.scopes.includes('library.propose') ? ' (it reads), or <b>Allow Suggestions</b> (it also suggests changes you approve)' : ''}.</p><div class="code">${escapeHTML(pairing.code)}</div>
+<p>Open ${app.brand} on your ${app.devices}: the request is in ${placeOf(app)}. Check it shows this code, then choose <b>Allow</b>${app.scopes.includes('library.propose') ? ' (it reads), or <b>Allow Suggestions</b> (it also suggests changes you approve)' : ''}.</p><div class="code">${escapeHTML(code)}</div>
 <p class="note" id="ends" data-ends="${Date.now() + 10 * 60_000}">This request ends in ten minutes.</p>
 <p id="state" class="note waiting">Waiting for you to allow it…</p>
-<p class="note">When you allow it, this page returns you to ${escapeHTML(client.name)}. It reaches your library through ${app.relayName}, which can read what it sends and receives; remove it any time in ${placeOf(app)}.</p>`
+<p class="note">When you allow it, this page returns you to ${escapeHTML(client.name)} at <b>${escapeHTML(new URL(redirectUri).host)}</b>. It reaches your library through ${app.relayName}, which can read what it sends and receives; remove it any time in ${placeOf(app)}.</p>`
       : `${signInSteps(2, client.name)}<h1>Approve ${escapeHTML(client.name)} on your device</h1>
-<p>Compare this verification code with the one on the device that holds your library. Approve the connection there if the codes match.</p><div class="code">${escapeHTML(pairing.code)}</div>
+<p>Compare this verification code with the one on the device that holds your library. Approve the connection there if the codes match.</p><div class="code">${escapeHTML(code)}</div>
 <p id="state" class="note waiting">Waiting for approval…</p>
-<p class="note">After approval, you’ll return to ${escapeHTML(client.name)}. Ligature can read what this app sends and receives. You can remove its access on the device that holds your library.</p>`;
+<p class="note">After approval, you’ll return to ${escapeHTML(client.name)} at <b>${escapeHTML(new URL(redirectUri).host)}</b>. Ligature can read what this app sends and receives. You can remove its access on the device that holds your library.</p>`;
     return this.page(app ? `Allow in ${app.brand}` : 'Approve on your device', `${lead}
 <script>
 const ends = document.getElementById('ends');
@@ -1392,7 +1401,7 @@ poll();
       const app = this.universal ? this.app : appGateway(await this.appName());
       return json(200, { message: `${accessNeeded(app, await this.chatAccess(request.tunnel))} Then start again from the app you are connecting.`, done: true });
     }
-    let state: { state?: string; token?: string; scopes?: unknown; save?: unknown } | null;
+    let state: { state?: string; token?: string; scopes?: unknown; save?: unknown; digest?: unknown } | null;
     const unreadable = `Could not read your device’s response. ${this.appBrand ? `Open ${this.appBrand}` : 'Check the device that holds your library'} and start again.`;
     try { state = JSON.parse(polled.body); } catch { state = null; }
     if (!state) return json(200, { message: unreadable, done: true });
@@ -1400,6 +1409,14 @@ poll();
     if (request.state) target.searchParams.set('state', request.state);
     target.searchParams.set('iss', this.issuer(request.tunnel));
     if (state.state === 'approved' && typeof state.token === 'string' && state.token.startsWith('mrg_')) {
+      // The approval names the sign-in it was given for. Any other one is dropped, and its key with it.
+      const { signIn } = request;
+      const digest = signIn && await signInDigest({ name: signIn.name, client: request.clientId, redirect: request.redirectUri,
+        challenge: request.challenge, scopes: signIn.asked, ends: null, nonce: signIn.nonce });
+      if (state.digest !== digest) {
+        await this.ctx.storage.delete(key);
+        return json(200, { message: `Your device approved a different request, so nothing was connected. Remove it ${this.app ? `in ${placeOf(this.app)}` : 'on your device'}, then start again from the app you are connecting.`, done: true });
+      }
       const client = await this.ctx.storage.get<OAuthClient>(`client:${request.clientId}`);
       const code = randomToken('mco_');
       const scopes = deviceScopes(state.scopes);
