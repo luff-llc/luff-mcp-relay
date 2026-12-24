@@ -62,8 +62,8 @@ a device that names none). A device that names a topic listed in
 
 ### App gateways and Taupe Tunnel
 
-Each LUFF app has its own OAuth gateway at `/<app>/mcp`: `taupe`, `sepia`, `tawny`
-and `fawn` (`APP_GATEWAYS` in the source). Each has its own metadata
+Each LUFF app has its own OAuth gateway at `/<app>/mcp`: `taupe`, `sepia`, `tawny`,
+`fawn` and `stockpea` (`APP_GATEWAYS` in the source). Each has its own metadata
 (`/.well-known/oauth-protected-resource/<app>/mcp`), the app's name and its steps
 for showing a pairing code on the sign-in pages, and the scopes a pairing asks for.
 A library becomes an app's library once one of its devices names the app in
@@ -71,7 +71,8 @@ A library becomes an app's library once one of its devices names the app in
 gateway; the root `/mcp` serves libraries that name no app. Taupe's gateway passes
 only Taupe's read-only podcast tools. The others ask for `library.read` and
 `library.propose` and pass the Colophon tools (`reading.books__setPlan`: dotted namespace, `__`, tool) the device lists,
-which the device has already narrowed to what the pairing may use. Taupe's gateway
+which the device has already narrowed to what the pairing may use. Stockpea's tools have
+plain names (`add_to_list`). Taupe's gateway
 keeps its own Durable Object class (`TaupeGateway`); the others are named objects
 (`app:<key>`) in `GATEWAY`, so adding one needs no migration.
 
@@ -80,7 +81,7 @@ apps on every app's gateway and on the root `/mcp` (the `colophon` CLI), the sea
 the hosted agent. The relay charges unless it is set up for development with
 `RELAY_FREE = "development"`, which serves every library free; there is no other way to turn
 charging off. The relay asks LUFF's checker whether a library is covered for a kind of data: podcasts
-(Taupe), books (Sepia), saved (Tawny), notes (Fawn), or `*` for a rented home, which covers
+(Taupe), books (Sepia), saved (Tawny), notes (Fawn), kitchen (Stockpea), or `*` for a rented home, which covers
 every kind. `RELAY_CHECK_URL` is the checker's `POST …/check` address and the secret
 `RELAY_CHECK_TOKEN` its bearer. The relay verifies no purchase itself: it passes on the
 proofs its device sent (`entitlement` frames) and keeps none.
@@ -107,6 +108,7 @@ the `OPENAI_APPS_CHALLENGE` secret; it is unrelated to OAuth.
 
 To add an app, add its entry to `APP_GATEWAYS`; nothing else names it. Its `kind` must be known to
 the checker before a charging relay runs with it, because every library is asked about every kind.
+**The checker does not know `kitchen` yet**, so a charging relay must not run with Stockpea's entry until it does.
 
 `CHAT_START_APPS` (optional, off by default) names the app gateways a person can start from in a
 chat, such as `tawny`. Without a bearer key such a gateway answers `initialize`, `tools/list`, the

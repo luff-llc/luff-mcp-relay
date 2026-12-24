@@ -724,3 +724,15 @@ test('a new app joins with one description: plain tool names count as its own da
     assert.deepEqual((await listed()).map(tool => tool.name), ['throw_away'], 'its purchase covers its own data only');
   } finally { delete relay.APP_GATEWAYS.pantry; }
 });
+
+test('Stockpea’s plain tools are its own data, and a purchase for another app does not open them', () => {
+  const app = relay.appGateway('stockpea');
+  for (const name of [
+    'look_in_kitchen', 'see_shopping_list', 'what_to_get_at_store', 'see_usual_purchases', 'see_receipts', 'what_can_i_cook', 'read_recipe',
+    'see_week', 'add_groceries', 'update_grocery', 'remove_grocery', 'add_to_list', 'remove_from_list', 'set_in_basket', 'review_put_away',
+    'put_basket_away', 'save_receipt', 'save_recipe', 'add_missing_ingredients', 'plan_meal', 'remove_planned_meal', 'undo'
+  ]) assert.equal(relay.kindOfTool(name, app), 'kitchen', name);
+  assert.equal(relay.kindOfTool('add_to_list', relay.appGateway('tawny')), 'other');
+  assert.deepEqual(app.scopes, ['library.read', 'library.propose']);
+  assert.match(relay.accessNeeded(app, { code: 'otherKind', kinds: ['podcasts'] }), /covers podcasts, not groceries in Stockpea\./);
+});

@@ -10,8 +10,8 @@ upstream adapter bundled. The synthetic demo is not a production device server.
    `X-Marginalia-Platform` (`macOS`, `iOS` etc.). The relay keeps a secret hash.
 3. Send `{"type":"ready","key":"<base64url X25519 public key>"}`. Heartbeats
    are `{"type":"ping"}` / `{"type":"pong"}`. See source for pairing-code messages.
-   An app's device adds `"app":"<key>"` to `ready` (`taupe`, `sepia`, `tawny` or
-   `fawn`); the library is then that app's for good (the first app named keeps it)
+   An app's device adds `"app":"<key>"` to `ready` (`taupe`, `sepia`, `tawny`,
+   `fawn` or `stockpea`); the library is then that app's for good (the first app named keeps it)
    and answers chat apps only at `/<key>/mcp`. Each app keeps its own tunnel secret.
    The connect request carries `X-Colophon-Library: <library ID>`. One `entitlement` frame
    carries the purchase proofs from the library's `library.purchases` records: `jws` holds them
