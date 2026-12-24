@@ -305,3 +305,9 @@ test('an Android Play purchase goes to the checker as a play proof, and only its
   assert.equal(calls.length, before);
   assert.equal(bad.messages.at(-1).code, 'badProof');
 });
+
+test('the Worker exports nothing the runtime refuses to start with', () => {
+  // workerd takes only functions, classes and handler objects as a Worker's exports.
+  const refused = Object.entries(loaded).filter(([, value]) => !['function', 'object'].includes(typeof value) || value === null);
+  assert.deepEqual(refused.map(([name]) => name), []);
+});

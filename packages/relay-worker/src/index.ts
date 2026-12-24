@@ -630,7 +630,7 @@ const CHAT_APPS_PLACE = 'Settings › Library › Access › Chat Apps';
 const CHECK_COVERED_MS = 3600_000;
 const CHECK_REFUSED_MS = 5 * 60_000;
 /// The most proofs one entitlement frame may carry: the checker's own limit, so none is dropped there.
-export const PROOF_LIMIT = 4;
+const PROOF_LIMIT = 4;
 
 /// Every hosted path is charged (December 2026: any access to hosted services needs paid access):
 /// chat apps on an app's gateway and on the root `/mcp`, the sealed bridge and the hosted agent.

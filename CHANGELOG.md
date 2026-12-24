@@ -2,6 +2,7 @@
 
 ## Unreleased developer preview
 
+- The relay starts again: it no longer exports a plain number, which the Workers runtime refuses.
 - A library covered only by a rented home can prove itself to the relay with a member-signed
   Colophon call (`membership: {headers, body}` in the `entitlement` frame, body `{library, tunnel}`).
   The relay checks the body names this tunnel and library and passes `{tunnel, headers, body}` to
