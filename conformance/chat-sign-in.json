@@ -1,0 +1,444 @@
+{
+ "about": "How a chat app's sign-in becomes the code a person compares (crates/colophon-core/src/gateway/sign_in.rs). The digest is SHA-256, in hex, of 'colophon/chat-sign-in/1', a line break and the canonical JSON (RFC 8785) of name, client (the body's clientId), redirect, challenge, scopes (sorted, each once), ends (or null) and nonce. The code is the first 12 hex digits of the digest as a number, modulo 1000000, as 000-000.",
+ "cases": [
+  {
+   "name": "a sign-in",
+   "body": {
+    "name": "Chat",
+    "clientId": "chat.example",
+    "redirect": "https://chat.example/callback?x=1",
+    "challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+    "scopes": [
+     "library.read",
+     "library.propose"
+    ],
+    "ends": null
+   },
+   "nonce": "0000000000000000000000000000000000000000000000000000000000000001",
+   "expect": {
+    "digest": "8a87d0d8d8264ca53f59988de1e998cd3fa85c9bc69e7dbae1db583f6d24dc49",
+    "code": "090-086",
+    "returnsTo": "chat.example",
+    "toApp": false
+   }
+  },
+  {
+   "name": "the same details with another random value",
+   "body": {
+    "name": "Chat",
+    "clientId": "chat.example",
+    "redirect": "https://chat.example/callback?x=1",
+    "challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+    "scopes": [
+     "library.read",
+     "library.propose"
+    ],
+    "ends": null
+   },
+   "nonce": "0000000000000000000000000000000000000000000000000000000000000002",
+   "expect": {
+    "digest": "b2636127f465e80fe176d2e53e1563db611484ee9bc580e9e0d0045027803ca3",
+    "code": "514-853",
+    "returnsTo": "chat.example",
+    "toApp": false
+   }
+  },
+  {
+   "name": "the order of the access asked for, and asking twice, change nothing",
+   "body": {
+    "name": "Chat",
+    "clientId": "chat.example",
+    "redirect": "https://chat.example/callback?x=1",
+    "challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+    "scopes": [
+     "library.propose",
+     "library.read",
+     "library.read"
+    ],
+    "ends": null
+   },
+   "nonce": "0000000000000000000000000000000000000000000000000000000000000001",
+   "expect": {
+    "digest": "8a87d0d8d8264ca53f59988de1e998cd3fa85c9bc69e7dbae1db583f6d24dc49",
+    "code": "090-086",
+    "returnsTo": "chat.example",
+    "toApp": false
+   }
+  },
+  {
+   "name": "what the relay says to the person is no part of it",
+   "body": {
+    "name": "Chat",
+    "clientId": "chat.example",
+    "redirect": "https://chat.example/callback?x=1",
+    "challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+    "scopes": [
+     "library.read",
+     "library.propose"
+    ],
+    "ends": null,
+    "client": "The relay can read this."
+   },
+   "nonce": "0000000000000000000000000000000000000000000000000000000000000001",
+   "expect": {
+    "digest": "8a87d0d8d8264ca53f59988de1e998cd3fa85c9bc69e7dbae1db583f6d24dc49",
+    "code": "090-086",
+    "returnsTo": "chat.example",
+    "toApp": false
+   }
+  },
+  {
+   "name": "another return address",
+   "body": {
+    "name": "Chat",
+    "clientId": "chat.example",
+    "redirect": "https://chat.example.test/callback?x=1",
+    "challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+    "scopes": [
+     "library.read",
+     "library.propose"
+    ],
+    "ends": null
+   },
+   "nonce": "0000000000000000000000000000000000000000000000000000000000000001",
+   "expect": {
+    "digest": "020f9aafbc5cc675a4c5b8e25b46d226bd2eab2c39b1bda7f86c63458c145a09",
+    "code": "973-276",
+    "returnsTo": "chat.example.test",
+    "toApp": false
+   }
+  },
+  {
+   "name": "another challenge",
+   "body": {
+    "name": "Chat",
+    "clientId": "chat.example",
+    "redirect": "https://chat.example/callback?x=1",
+    "challenge": "F9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+    "scopes": [
+     "library.read",
+     "library.propose"
+    ],
+    "ends": null
+   },
+   "nonce": "0000000000000000000000000000000000000000000000000000000000000001",
+   "expect": {
+    "digest": "39c71f823c55ae4c78766e162689574a7231cf9e4ba44f411d6fa0ec5935443b",
+    "code": "903-957",
+    "returnsTo": "chat.example",
+    "toApp": false
+   }
+  },
+  {
+   "name": "an end, and a name in another script",
+   "body": {
+    "name": "聊天",
+    "clientId": "chat.example",
+    "redirect": "https://chat.example/callback?x=1",
+    "challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+    "scopes": [
+     "library.read",
+     "library.propose"
+    ],
+    "ends": "2027-01-31T00:00:00.000Z"
+   },
+   "nonce": "0000000000000000000000000000000000000000000000000000000000000001",
+   "expect": {
+    "digest": "5025109cd3d243c9dddcfeba807a803a81c3b5a8d42781c30ddbb812dc6d4987",
+    "code": "725-330",
+    "returnsTo": "chat.example",
+    "toApp": false
+   }
+  },
+  {
+   "name": "accents, an emoji and a no-break space inside the name",
+   "body": {
+    "name": "Café Chat 🤖",
+    "clientId": "chat.example",
+    "redirect": "https://chat.example/callback?x=1",
+    "challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+    "scopes": [
+     "library.read",
+     "library.propose"
+    ],
+    "ends": null
+   },
+   "nonce": "0000000000000000000000000000000000000000000000000000000000000001",
+   "expect": {
+    "digest": "c64584b7a839ca8d49b181b7052bf4c0521bcb431386038b6d7c65dc3ab32d5f",
+    "code": "671-737",
+    "returnsTo": "chat.example",
+    "toApp": false
+   }
+  },
+  {
+   "name": "neighbours of what is refused",
+   "body": {
+    "name": "a⠁bㅥc d",
+    "clientId": "chat.example",
+    "redirect": "https://chat.example/callback?x=1",
+    "challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+    "scopes": [
+     "library.read",
+     "library.propose"
+    ],
+    "ends": null
+   },
+   "nonce": "0000000000000000000000000000000000000000000000000000000000000001",
+   "expect": {
+    "digest": "170e281177d3834531d96c05e2e8f3ec8feefe762426c667e979b384fbda3041",
+    "code": "214-419",
+    "returnsTo": "chat.example",
+    "toApp": false
+   }
+  },
+  {
+   "name": "an app on the same computer",
+   "body": {
+    "name": "Chat",
+    "clientId": "chat.example",
+    "redirect": "http://127.0.0.1:8976/cb",
+    "challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+    "scopes": [
+     "library.read",
+     "library.propose"
+    ],
+    "ends": null
+   },
+   "nonce": "0000000000000000000000000000000000000000000000000000000000000001",
+   "expect": {
+    "digest": "827cfd5b08478607b6fc101d3ea8f6cb9081fb26932f221e2460487b73a8ca71",
+    "code": "157-127",
+    "returnsTo": "127.0.0.1:8976",
+    "toApp": false
+   }
+  },
+  {
+   "name": "an app's own scheme",
+   "body": {
+    "name": "Chat",
+    "clientId": "chat.example",
+    "redirect": "com.example.chat:/cb",
+    "challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+    "scopes": [
+     "library.read",
+     "library.propose"
+    ],
+    "ends": null
+   },
+   "nonce": "0000000000000000000000000000000000000000000000000000000000000001",
+   "expect": {
+    "digest": "e194c3979bf3e4a3971305ad55058e699482c390cae9f16d52ba0b69f8937128",
+    "code": "902-387",
+    "returnsTo": "com.example.chat:",
+    "toApp": true
+   }
+  }
+ ],
+ "refused": [
+  {
+   "name": "no return address",
+   "set": {
+    "redirect": null
+   }
+  },
+  {
+   "name": "a plain http site",
+   "set": {
+    "redirect": "http://chat.example/cb"
+   }
+  },
+  {
+   "name": "a user part that looks like the site",
+   "set": {
+    "redirect": "https://chat.example@evil.example/cb"
+   }
+  },
+  {
+   "name": "a user part in front of this computer",
+   "set": {
+    "redirect": "http://127.0.0.1@evil.example/cb"
+   }
+  },
+  {
+   "name": "a site that begins like this computer",
+   "set": {
+    "redirect": "http://localhost.evil.example/cb"
+   }
+  },
+  {
+   "name": "a fragment",
+   "set": {
+    "redirect": "https://chat.example/cb#x"
+   }
+  },
+  {
+   "name": "a script",
+   "set": {
+    "redirect": "javascript:alert(1)"
+   }
+  },
+  {
+   "name": "a backslash",
+   "set": {
+    "redirect": "https://chat.example\\@evil.example/"
+   }
+  },
+  {
+   "name": "a letter that only looks like Latin",
+   "set": {
+    "redirect": "https://chаt.example/cb"
+   }
+  },
+  {
+   "name": "a port that is no number",
+   "set": {
+    "redirect": "https://chat.example:x/cb"
+   }
+  },
+  {
+   "name": "a port there is none of",
+   "set": {
+    "redirect": "https://chat.example:70000/cb"
+   }
+  },
+  {
+   "name": "an empty port, which would read as an app",
+   "set": {
+    "redirect": "https://chat.example:/cb"
+   }
+  },
+  {
+   "name": "no challenge",
+   "set": {
+    "challenge": ""
+   }
+  },
+  {
+   "name": "a challenge that was not hashed",
+   "set": {
+    "challenge": "plain"
+   }
+  },
+  {
+   "name": "a line break in the name",
+   "set": {
+    "name": "Chat\nApproved"
+   }
+  },
+  {
+   "name": "a space around the name",
+   "set": {
+    "name": " Chat"
+   }
+  },
+  {
+   "name": "a byte order mark in the name",
+   "set": {
+    "name": "﻿Chat"
+   }
+  },
+  {
+   "name": "a next-line mark after the name",
+   "set": {
+    "name": "Chat"
+   }
+  },
+  {
+   "name": "a soft hyphen in the name",
+   "set": {
+    "name": "Chat­x"
+   }
+  },
+  {
+   "name": "a joiner in the name",
+   "set": {
+    "name": "Chat‍x"
+   }
+  },
+  {
+   "name": "a line separator in the name",
+   "set": {
+    "name": "Chat x"
+   }
+  },
+  {
+   "name": "a Hangul filler in the name",
+   "set": {
+    "name": "Chatㅤx"
+   }
+  },
+  {
+   "name": "an empty Braille pattern in the name",
+   "set": {
+    "name": "Chat⠀x"
+   }
+  },
+  {
+   "name": "a variation selector in the name",
+   "set": {
+    "name": "Chat️x"
+   }
+  },
+  {
+   "name": "a tag character in the name",
+   "set": {
+    "name": "Chat󠁁x"
+   }
+  },
+  {
+   "name": "a no-break space around the name",
+   "set": {
+    "name": "Chat "
+   }
+  },
+  {
+   "name": "a space around the client",
+   "set": {
+    "clientId": "chat.example "
+   }
+  },
+  {
+   "name": "a paragraph separator in the name",
+   "set": {
+    "name": "Chat x"
+   }
+  },
+  {
+   "name": "a port with a zero in front",
+   "set": {
+    "redirect": "https://chat.example:0443/cb"
+   }
+  },
+  {
+   "name": "a sentence that is no text",
+   "set": {
+    "client": 7
+   }
+  },
+  {
+   "name": "a sentence that turns the text around",
+   "set": {
+    "client": "‮ok"
+   }
+  },
+  {
+   "name": "no client",
+   "set": {
+    "clientId": ""
+   }
+  },
+  {
+   "name": "access that is not a list",
+   "set": {
+    "scopes": "library.read"
+   }
+  },
+  {
+   "name": "an end that is no date",
+   "set": {
+    "ends": "soon"
+   }
+  }
+ ]
+}

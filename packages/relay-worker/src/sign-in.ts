@@ -26,16 +26,21 @@ export function chatName(value: unknown): string {
   return name.trim() || 'Chat app';
 }
 
-/// Whether every URL parser reads the same host in this return address, and it has no user part, fragment or odd port. A browser reads `https://a.example\@b.example/`
-/// as a.example and other parsers as b.example, so a device could show a different host from the one returned to.
+/// Whether a device takes this return address, and every URL parser reads the same host in it: https, or http on this
+/// computer, with a lower-case scheme and no user part, fragment or odd port. A browser reads `https://a.example\@b.example/` as a.example and other
+/// parsers as b.example, so a device could show a different host from the one returned to.
 export function plainAddress(address: string): boolean {
-  if (!/^[\x21-\x7e]+$/.test(address) || /[\\#]/.test(address) || address.length > 2048) return false;
+  if (!/^https?:\/\/[\x21-\x7e]+$/.test(address) || /[\\#]/.test(address) || address.length > 2048) return false;
   try {
     const url = new URL(address);
-    const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(address)?.[1]?.toLowerCase();
-    return authority === url.host || authority === `${url.host}:${url.protocol === 'https:' ? 443 : 80}`;
+    const authority = returnsTo(address).toLowerCase();
+    if (url.protocol === 'http:' && !['localhost', '127.0.0.1'].includes(url.hostname)) return false;
+    return url.port !== '0' && (authority === url.host || authority === `${url.host}:${url.protocol === 'https:' ? 443 : 80}`);
   } catch { return false; }
 }
+
+/// Where the sign-in returns to, in the words the device shows: the site and any port, exactly as in the address.
+export const returnsTo = (address: string): string => address.replace(/^https?:\/\//, '').split(/[/?]/, 1)[0];
 
 /// SHA-256, in hex, of the sign-in as canonical JSON (RFC 8785): keys in order, and strings as JSON.stringify writes
 /// them. `chatName` leaves no lone surrogates, and everything else is plain ASCII.
