@@ -277,11 +277,15 @@ test('a rented home with no purchase proves its library with a member-signed cal
 
 test('an Android Play purchase goes to the checker as a play proof, and only its token and product', async () => {
   const calls = [];
+  let bought = false;
   globalThis.fetch = async (url, init) => {
     const body = JSON.parse(init.body);
     calls.push(body);
-    const ok = body.proofs?.[0]?.store === 'play';
-    return Response.json({ covered: ok && body.kind === 'podcasts', by: ok ? 'app' : null, until: ok ? now + 86_400_000 : null, accepted: ok ? 1 : 0 });
+    const accepted = body.proofs?.[0]?.store === 'play' ? 1 : 0;
+    // The checker keeps an accepted purchase, so the later questions carry no proof.
+    bought ||= accepted === 1;
+    const ok = bought && body.kind === 'podcasts';
+    return Response.json({ covered: ok, by: ok ? 'app' : null, until: ok ? now + 86_400_000 : null, accepted });
   };
   const { tunnel, store } = tunnelWith({ RELAY_FREE: undefined, ...CHECK }, { app: 'taupe', library: 'lib-1', tunnel: id });
   const socket = sent();
@@ -291,7 +295,7 @@ test('an Android Play purchase goes to the checker as a play proof, and only its
   }));
   const sentProofs = calls.find((c) => c.proofs)?.proofs;
   assert.deepEqual(sentProofs, [{ store: 'play', productId: 'org.luff.taupe.tunnel.yearly', purchaseToken: 'play-token.abc_123' }]);
-  assert.equal(socket.messages.at(-1).accepted, 1);
+  assert.equal(socket.messages.at(-1).active, true);
   assert.equal(store.get('provenLibrary'), 'lib-1');
 
   const before = calls.length;
