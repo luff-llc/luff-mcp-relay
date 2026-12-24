@@ -20,7 +20,7 @@
 //   calls to the device, and so reads them in transit.
 // While no device is online, the relay can wake an iPhone or iPad with a silent push.
 import { DurableObject } from 'cloudflare:workers';
-import { chatName, codeOf, isNonce, plainAddress, signInDigest } from './sign-in.js';
+import { chatName, codeOf, isNonce, plainAddress, returnsTo, signInDigest } from './sign-in.js';
 import { addPageOf, type ChatStart, notReached, ownsTool, RELAY_TOOLS, saveLinks, shownTools, SIGNED_IN, startAnswer, startCapabilities, startOf, TAWNY_START } from './start.js';
 import { STOCKPEA_START } from './stockpea-start.js';
 
@@ -1177,12 +1177,7 @@ export class Tunnel extends DurableObject<Env> {
       || (body.response_types !== undefined && (!Array.isArray(body.response_types) || body.response_types.some(type => type !== 'code')))) {
       return json(400, { error: 'invalid_client_metadata' });
     }
-    const redirectUris = (body.redirect_uris ?? []).filter(uri => {
-      try {
-        const parsed = new URL(uri);
-        return plainAddress(uri) && !parsed.username && !parsed.password && !parsed.hash && (parsed.protocol === 'https:' || (parsed.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(parsed.hostname)));
-      } catch { return false; }
-    });
+    const redirectUris = (body.redirect_uris ?? []).filter(plainAddress);
     if (!redirectUris.length || redirectUris.length !== (body.redirect_uris ?? []).length || redirectUris.length > 10) {
       return json(400, { error: 'invalid_redirect_uri', error_description: 'Redirect URIs must be https (or http on localhost).' });
     }
@@ -1323,7 +1318,7 @@ ${intro}
 <form method="post" action="${this.universalBasePath}/oauth/authorize"><input type="hidden" name="request" value="${escapeHTML(nonce)}">
 <p><label for="connector">Your pairing code</label><br><input id="connector" name="connector" required autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="K7Q-2MF"></p>
 <button class="button" type="submit">Continue</button></form>
-<p class="note">When you finish, this page returns you to <b>${escapeHTML(new URL(redirectUri).host)}</b>. If you did not start from there, close it.</p>
+<p class="note">When you finish, this page returns you to <b>${escapeHTML(returnsTo(redirectUri))}</b>. If you did not start from there, close it.</p>
 ${card}`, 200, 'same-origin');
     }
     // A Taupe library is Taupe's: name it, and ask for Taupe Tunnel before anything else.
@@ -1370,13 +1365,13 @@ ${card}`, 200, 'same-origin');
     const lead = app
       ? `${signInSteps(2, client.name, app.brand)}<h1>Allow ${escapeHTML(client.name)} in ${app.brand}</h1>
 <p>Open ${app.brand} on your ${app.devices}: the request is in ${placeOf(app)}. Check it shows this code, then choose <b>Allow</b>${app.scopes.includes('library.propose') ? ' (it reads), or <b>Allow Suggestions</b> (it also suggests changes you approve)' : ''}.</p><div class="code">${escapeHTML(code)}</div>
-<p class="returns">Then you return to <b>${escapeHTML(new URL(redirectUri).host)}</b></p>
+<p class="returns">Then you return to <b>${escapeHTML(returnsTo(redirectUri))}</b></p>
 <p class="note" id="ends" data-ends="${Date.now() + 10 * 60_000}">This request ends in ten minutes.</p>
 <p id="state" class="note waiting">Waiting for you to allow it…</p>
 <p class="note">If you didn’t just start this in ${escapeHTML(client.name)}, close this page. ${escapeHTML(client.name)} reaches your library through ${app.relayName}, which can read what it sends and receives; remove it any time in ${placeOf(app)}.</p>`
       : `${signInSteps(2, client.name)}<h1>Approve ${escapeHTML(client.name)} on your device</h1>
 <p>Compare this verification code with the one on the device that holds your library. Approve the connection there if the codes match.</p><div class="code">${escapeHTML(code)}</div>
-<p class="returns">Then you return to <b>${escapeHTML(new URL(redirectUri).host)}</b></p>
+<p class="returns">Then you return to <b>${escapeHTML(returnsTo(redirectUri))}</b></p>
 <p id="state" class="note waiting">Waiting for approval…</p>
 <p class="note">If you didn’t just start this in ${escapeHTML(client.name)}, close this page. Ligature can read what this app sends and receives. You can remove its access on the device that holds your library.</p>`;
     return this.page(app ? `Allow in ${app.brand}` : 'Approve on your device', `${lead}

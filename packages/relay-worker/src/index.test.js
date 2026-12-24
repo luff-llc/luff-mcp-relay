@@ -1393,7 +1393,7 @@ test('the name the device hashes is the name the relay hashes', async () => {
 
 test('a return address that parsers read differently cannot be registered', async () => {
   const { tunnel } = library();
-  for (const uri of ['https://claude.ai\\@evil.example/', 'https:/claude.ai/callback', 'https://claude.ai\t.evil.example/', 'https://CLAUDE.ai@evil.example/', 'https://bücher.example/', ' https://claude.ai/', 'https://claude.ai/#', 'https://claude.ai/#x', 'https://@claude.ai/', 'https://claude.ai:/', 'https://claude.ai:x/', 'http://claude.ai/']) {
+  for (const uri of ['https://claude.ai\\@evil.example/', 'https:/claude.ai/callback', 'https://claude.ai\t.evil.example/', 'https://CLAUDE.ai@evil.example/', 'https://bücher.example/', ' https://claude.ai/', 'https://claude.ai/#', 'https://claude.ai/#x', 'https://@claude.ai/', 'https://claude.ai:/', 'https://claude.ai:x/', 'https://claude.ai:0443/', 'http://localhost:0/', 'HTTPS://claude.ai/', 'http://claude.ai/']) {
     const response = await tunnel.fetch(new Request(`https://relay.example/t/${id}/oauth/register`, { method: 'POST', body: JSON.stringify({ client_name: 'x', redirect_uris: [uri] }) }));
     assert.equal(response.status, 400, uri);
   }
