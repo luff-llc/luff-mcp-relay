@@ -118,6 +118,11 @@ Without a bearer key such a gateway answers `initialize`, `tools/list` and, for 
 card resource and `links_to_save`; none of these reaches a device or stores anything. All other
 calls get a 401. With a key, every library call still goes to the device, which decides.
 
+`CHAT_ADD_PAGES` (optional, unset by default) names an app's own page that takes a list of links, such as
+`tawny=https://tawny.example/add/`. While no library is connected, `links_to_save` then also offers that page with the
+list in its address after the `#` (`#links=` and the percent-encoded addresses, one a line). The relay stores nothing,
+and a browser does not send that part to the page's server. The person saves in the app, so this needs no hosted service.
+
 ## The door (staging only)
 
 The door is a pass-through MCP address at `/door/mcp`. A chat app holds a token

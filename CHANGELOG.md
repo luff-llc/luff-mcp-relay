@@ -2,6 +2,8 @@
 
 ## Unreleased developer preview
 
+- `CHAT_ADD_PAGES` (optional): without a connected library, Tawny's card and `links_to_save` offer the app's own page
+  with the chosen links in its address, so a person can save them on their own device. The relay stores nothing.
 - The token response repeats the scopes the device named after `library`, including ones the relay doesn't know
   (such as `library.save`), and a chat app may ask for them again. The relay does nothing with them: it offers no tool
   and allows no call because of a scope, and the device still checks every request. Beside `library.save` the token

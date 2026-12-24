@@ -20,7 +20,7 @@
 //   calls to the device, and so reads them in transit.
 // While no device is online, the relay can wake an iPhone or iPad with a silent push.
 import { DurableObject } from 'cloudflare:workers';
-import { type ChatStart, notReached, ownsTool, RELAY_TOOLS, saveLinks, shownTools, SIGNED_IN, startAnswer, startCapabilities, startOf, TAWNY_START } from './start.js';
+import { addPageOf, type ChatStart, notReached, ownsTool, RELAY_TOOLS, saveLinks, shownTools, SIGNED_IN, startAnswer, startCapabilities, startOf, TAWNY_START } from './start.js';
 import { STOCKPEA_START } from './stockpea-start.js';
 
 interface PendingReply {
@@ -202,6 +202,7 @@ function sameRedirect(registered: string, asked: string): boolean {
   } catch { return false; }
 }
 const chatStartApps = (env: unknown): string | undefined => (env as Record<string, string | undefined>).CHAT_START_APPS;
+const chatAddPages = (env: unknown): string | undefined => (env as Record<string, string | undefined>).CHAT_ADD_PAGES;
 /// One JSON-RPC message, or null for anything else.
 function readMessage(body: string): { jsonrpc?: string; id?: unknown; method?: string; params?: Record<string, unknown> } | null {
   try {
@@ -887,7 +888,7 @@ export default {
           const body = await boundedBody(request);
           if (body === undefined) return withCORS(error(408, 'request_timeout', 'The request body did not arrive in time.'));
           if (body === null) return withCORS(error(413, 'payload_too_large', 'Request too large.'));
-          const answered = startAnswer(readMessage(body) ?? {}, pathApp, start, false);
+          const answered = startAnswer(readMessage(body) ?? {}, pathApp, start, false, addPageOf(chatAddPages(env), pathApp));
           if (answered === 'accepted') return withCORS(new Response(null, { status: 202 }));
           if (answered) return withCORS(json(200, answered));
           request = new Request(request.url, { method: 'POST', headers: request.headers, body });
@@ -1584,7 +1585,7 @@ poll();
     const away = (reason: string, detail: string): Response | null => {
       if (!app || !start || !message) return null;
       if (message.method === 'tools/call') return json(200, notReached(message.id, reason, detail));
-      const answered = startAnswer(message, app, start, false);
+      const answered = startAnswer(message, app, start, false, addPageOf(chatAddPages(this.env), app));
       return answered === 'accepted' ? new Response(null, { status: 202 }) : answered && json(200, answered);
     };
     const access = await this.chatAccess(grant.tunnel ?? tunnel);

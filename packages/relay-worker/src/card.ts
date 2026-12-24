@@ -122,6 +122,8 @@ const actions = (...buttons) => el('div', { class: 'actions' }, ...buttons.filte
 const links = n => n === 1 ? '1 link' : n + ' links';
 const siteOf = url => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch (e) { return ''; } };
 const openLink = url => request('ui/open-link', { url }).catch(() => {});
+// The app's page with these links in its address, after the '#': the browser sends that part to nobody.
+const addressWith = (page, picked) => page + '#links=' + encodeURIComponent(picked.map(link => link.url).join('\n'));
 const busy = title => { draw(head(title, 'Tawny'), el('div', { class: 'wait' }), el('div', { class: 'wait' }), el('div', { class: 'wait' })); card.setAttribute('aria-busy', 'true'); };
 
 function trouble(detail, again) {
@@ -145,10 +147,18 @@ function show(value) {
 // Links from the conversation, before anything is saved.
 function drawLinks(value) {
   const chosen = new Set(value.links.map((link, index) => index));
-  const main = button('', save, true);
-  const label = () => { main.textContent = chosen.size === value.links.length ? (chosen.size === 1 ? 'Save in Tawny' : 'Save all ' + chosen.size + ' in Tawny') : 'Save ' + chosen.size + ' in Tawny'; main.disabled = !chosen.size; };
+  // Without a connected library the list goes to Tawny on the person's own device, where they save it.
+  const sends = !value.connected && value.addPage;
+  const main = button('', sends ? send : save, true);
+  const connect = sends ? button('Connect instead', save) : null;
+  const label = () => {
+    const all = chosen.size === value.links.length;
+    main.textContent = (sends ? 'Send' : 'Save') + (!all ? ' ' + chosen.size : chosen.size === 1 ? '' : ' all ' + chosen.size) + (sends ? ' to Tawny' : ' in Tawny');
+    main.disabled = !chosen.size; if (connect) connect.disabled = !chosen.size;
+  };
   const note = el('p', { class: 'note', role: 'status' }, value.connected
     ? 'Saving sends these addresses and titles to your library.'
+    : sends ? 'Tawny opens with this list, and you save it there, on your own device. We don’t keep the list.'
     : 'Saving asks you to connect a library first, and shows what this chat will be able to see.');
   const boxes = [];
   const rows = value.links.map((link, index) => {
@@ -156,15 +166,24 @@ function drawLinks(value) {
     box.checked = true; boxes.push(box);
     return el('li', {}, el('label', { class: 'row' }, box, what(link.title, link.site)));
   });
-  const lock = on => { boxes.forEach(box => { box.disabled = on; }); main.disabled = on; };
+  const lock = on => { boxes.forEach(box => { box.disabled = on; }); main.disabled = on; if (connect) connect.disabled = on; };
+  const pickedLinks = () => value.links.filter((link, index) => chosen.has(index)).map(link => ({ url: link.url, title: link.title }));
+  // Whether they were saved is only known in Tawny, so the card never says they were.
+  async function send() {
+    try {
+      const opened = await request('ui/open-link', { url: addressWith(value.addPage, pickedLinks()) });
+      if (opened.isError) throw new Error();
+      note.textContent = 'Finish in the page that opened. If none did, press Send again.';
+    } catch (e) { note.textContent = 'This chat app didn’t open the page. Ask in the chat for the address that opens this list in Tawny.'; }
+  }
   async function save() {
-    const picked = value.links.filter((link, index) => chosen.has(index)).map(link => ({ url: link.url, title: link.title }));
-    lock(true); main.textContent = 'Saving…';
+    const picked = pickedLinks();
+    lock(true); const pressed = sends ? connect : main; pressed.textContent = 'Saving…';
     try {
       // Only the chat app can start a sign-in, and it does so for a call made in the conversation.
       if (!value.connected) {
         await say('Save ' + (picked.length === value.links.length ? 'these' : 'only these') + ' links in Tawny:\n' + picked.map(link => link.title + ' ' + link.url).join('\n'));
-        main.textContent = 'Asked in the chat';
+        pressed.textContent = 'Asked in the chat';
         note.textContent = 'Continue in the conversation: connect Tawny there, and the links are saved right after.';
         return;
       }
@@ -172,14 +191,14 @@ function drawLinks(value) {
       if (!saved.ok) throw new Error(saved.detail || '');
       drawSaved(saved);
     } catch (error) {
-      lock(false); label();
+      lock(false); label(); if (connect) connect.textContent = 'Connect instead';
       note.textContent = error.message || 'No answer came back. Check Tawny before you save again.';
     }
   }
   label();
   draw(head(value.links.length === 1 ? 'Save this link?' : 'Save these ' + links(value.links.length) + '?', 'Tawny'),
     el('p', { class: 'say' }, 'Nothing is saved yet.' + (value.left ? ' ' + value.left + ' more didn’t fit in this list.' : '')),
-    el('ul', {}, ...rows), actions(main), note);
+    el('ul', {}, ...rows), actions(main, connect), note);
 }
 const what = (title, site) => el('span', { class: 'what' }, el('span', { class: 'title', dir: 'auto' }, title || site || 'Untitled'), site ? el('span', { class: 'site' }, site) : null);
 
