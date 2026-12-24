@@ -728,6 +728,34 @@ test('a connected chat saves links through the device’s own search and capture
   });
 });
 
+test('without a library, links can go to the app’s own page in an address that no server is sent', async () => {
+  const h = harness({ app: 'tawny' });
+  await h.ready;
+  const links = [{ url: 'https://example.com/a?q=1&r=%20x#part' }, { url: 'https://example.com/猫' }];
+  const show = async (setting, headers) => {
+    globalThis.RELAY_TEST_DEFAULTS.CHAT_ADD_PAGES = setting;
+    try {
+      const params = { name: 'links_to_save', arguments: { links } };
+      return (await (await h.call('/tawny/mcp', headers ? h.mcp(headers, 'tools/call', params) : message('tools/call', params))).json()).result;
+    } finally { delete globalThis.RELAY_TEST_DEFAULTS.CHAT_ADD_PAGES; }
+  };
+  await startingInChats(async () => {
+    const shown = await show('sepia=https://other.example/, tawny=https://tawny.example/add/');
+    assert.equal(shown.structuredContent.addPage, 'https://tawny.example/add/');
+    const address = new URL(/https:\/\/tawny\.example\S+/.exec(shown.content[0].text)[0]);
+    assert.equal(address.pathname + address.search, '/add/', 'the list is only after the #');
+    assert.deepEqual(decodeURIComponent(address.hash.slice('#links='.length)).split('\n'), shown.structuredContent.links.map(link => link.url));
+    for (const setting of [undefined, 'sepia=https://other.example/', 'tawny=http://tawny.example/', 'tawny=javascript:alert(1)', 'tawny=']) {
+      const plain = await show(setting);
+      assert.equal('addPage' in plain.structuredContent, false, String(setting));
+      assert.match(plain.content[0].text, /Nothing is saved yet\.$/);
+    }
+    const connected = await show('tawny=https://tawny.example/add/', await tawnyToken(h));
+    assert.equal('addPage' in connected.structuredContent, false, 'a connected library is saved to directly');
+    assert.equal(h.state.mcp.length, 0, 'no device was asked');
+  });
+});
+
 test('while charging, saving links needs the library’s saved links to be paid for', async () => {
   const h = harness({ app: 'tawny' });
   await h.ready;
