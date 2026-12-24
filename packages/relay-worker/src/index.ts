@@ -44,6 +44,10 @@ interface DeviceMessage {
   renewalJWS?: string;
   /// Typed proofs of purchase (App Store or Play), newest first.
   proofs?: unknown;
+  /// Google Play's proof, `{"type":"entitlement","store":"googlePlay",productId,purchaseToken,…}` from Android.
+  store?: string;
+  productId?: string;
+  purchaseToken?: string;
   /// A member-signed Colophon call naming this tunnel, for a library with no purchase to prove it by.
   membership?: { headers?: unknown; body?: unknown };
 }
@@ -638,10 +642,11 @@ export function charging(env: unknown): boolean {
 
 export interface CheckAnswer { covered: boolean; by: 'app' | 'home' | null; until: number | null; accepted?: number }
 /// A proof of purchase the checker verifies: an App Store transaction (and its renewal while in
-/// grace), or a Google Play purchase token for a product of a package.
+/// grace), or a Google Play purchase token for a product. The checker knows its own package and takes
+/// no other field, so a package named in the frame goes no further.
 export type PurchaseProof =
   | { store: 'appstore'; signedTransaction: string; signedRenewal?: string }
-  | { store: 'play'; packageName: string; productId: string; purchaseToken: string };
+  | { store: 'play'; productId: string; purchaseToken: string };
 
 /// Where the relay stands on paid access for one library, as it tells the device and the pages.
 /// `code` is stable (the device turns it into its own words): covered, notCovered (nothing
@@ -667,8 +672,8 @@ export function proofsFrom(reply: { jws?: unknown; renewalJWS?: unknown; proofs?
       if (item.store === 'appstore' && text(item.signedTransaction) && (item.signedRenewal === undefined || text(item.signedRenewal))) {
         proofs.push({ store: 'appstore', signedTransaction: item.signedTransaction as string,
           ...(item.signedRenewal ? { signedRenewal: item.signedRenewal as string } : {}) });
-      } else if (item.store === 'play' && text(item.packageName, 256) && text(item.productId, 256) && text(item.purchaseToken, 4_000)) {
-        proofs.push({ store: 'play', packageName: item.packageName as string, productId: item.productId as string, purchaseToken: item.purchaseToken as string });
+      } else if (item.store === 'play' && (item.packageName === undefined || text(item.packageName, 256)) && text(item.productId, 256) && text(item.purchaseToken, 4_000)) {
+        proofs.push({ store: 'play', productId: item.productId as string, purchaseToken: item.purchaseToken as string });
       } else return null;
     }
   }
@@ -1705,6 +1710,18 @@ poll();
       return;
     }
     const membership = reply.membership && typeof reply.membership === 'object' ? reply.membership : undefined;
+    if (reply.type === 'entitlement' && reply.store === 'googlePlay') {
+      // Android's Play purchase. The device's own signature check is not authority: only the token and
+      // product go on, and the checker asks Google about them. Other fields of the frame are ignored.
+      const { productId, purchaseToken } = reply;
+      if (typeof productId !== 'string' || !/^[a-z0-9._]{1,150}$/.test(productId)
+        || typeof purchaseToken !== 'string' || !/^[A-Za-z0-9._:-]{1,4096}$/.test(purchaseToken)) {
+        await this.sendAccess(socket, 'badProof');
+        return;
+      }
+      await this.receiveEntitlement(socket, [{ store: 'play', productId, purchaseToken }], membership);
+      return;
+    }
     if (reply.type === 'entitlement' && (reply.jws !== undefined || reply.proofs !== undefined || membership)) {
       const proofs = proofsFrom(reply);
       if (proofs === null) { await this.sendAccess(socket, 'badProof'); return; }
