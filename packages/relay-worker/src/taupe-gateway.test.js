@@ -440,10 +440,24 @@ async function sepiaAuthorization(h, code = taupeCode) {
   return { client, resource, selectorHTML, selected, selectedHTML: await selected.text() };
 }
 
+test('sections to save in are not repeated without the scope that goes with them', async () => {
+  const h = harness({ app: 'sepia' });
+  await h.ready;
+  h.state.allowed = { scopes: ['library.read', 'library.propose'], save: ['reading.books'] };
+  const { client, resource, selectedHTML } = await sepiaAuthorization(h);
+  h.state.approved = true;
+  const approved = await (await h.call(`/sepia/oauth/authorize/status?request=${/request=([^"&]+)/.exec(selectedHTML)?.[1]}`)).json();
+  const tokens = await (await h.call('/sepia/oauth/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'authorization_code', client_id: client.client_id, resource, code: new URL(approved.redirect).searchParams.get('code'),
+      redirect_uri: callback, code_verifier: verifier }).toString() })).json();
+  assert.equal(tokens.scope, 'library library.read library.propose');
+  assert.equal('save' in tokens, false);
+});
+
 test('scopes the device names are repeated to the chat app, unknown ones too, and give nothing by themselves', async () => {
   const h = harness({ app: 'sepia' });
   await h.ready;
-  h.state.allowed = { scopes: ['library.read', 'library.save', 'library.save', 'library', 'bad scope', 'x".y', 7, `library.${'a'.repeat(80)}`], save: ['reading.books'] };
+  h.state.allowed = { scopes: ['library.read', 'library.save', 'library.save', 'library', 'bad scope', 'x".y', 7, `library.${'a'.repeat(80)}`], save: ['reading.books', 'reading.saved', 'reading.books', 'no spaces', 4] };
   h.state.tools = [{ name: 'reading.books__list', inputSchema: { type: 'object' } }];
   const { client, resource, selectedHTML } = await sepiaAuthorization(h);
   h.state.approved = true;
@@ -452,8 +466,10 @@ test('scopes the device names are repeated to the chat app, unknown ones too, an
     body: new URLSearchParams({ client_id: client.client_id, resource, ...body }).toString() });
   const tokens = await (await ask({ grant_type: 'authorization_code', code: new URL(approved.redirect).searchParams.get('code'), redirect_uri: callback, code_verifier: verifier })).json();
   assert.equal(tokens.scope, 'library library.read library.save');
+  assert.deepEqual(tokens.save, ['reading.books', 'reading.saved']);
   const refreshed = await (await ask({ grant_type: 'refresh_token', refresh_token: tokens.refresh_token })).json();
   assert.equal(refreshed.scope, tokens.scope, 'a refresh says the same');
+  assert.deepEqual(refreshed.save, tokens.save);
 
   const mcp = message => h.call('/sepia/mcp', { method: 'POST', headers: { authorization: `Bearer ${refreshed.access_token}`, 'content-type': 'application/json' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, ...message }) });

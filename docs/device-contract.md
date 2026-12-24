@@ -59,7 +59,8 @@ explicit consent, verify `x-marginalia-chat-proof` against its library secret an
 return a separately scoped agent key only after approval. Results include `id`,
 `secret`, human verification `code`, `state`, `token`, `scopes`. Never return the
 library secret. The relay repeats well-formed `scopes` (dotted names, at most 16) to the
-chat app in its token response, known or not, and never acts on them. OAuth and Node pairing have different provenance. Read the
+chat app in its token response, known or not, and never acts on them; `save`, the sections beside `library.save` (at most 16), goes the
+same way. OAuth and Node pairing have different provenance. Read the
 [Worker](../packages/relay-worker/src/index.ts) and synthetic tests before
 implementing compatibility.
 

@@ -4,7 +4,8 @@
 
 - The token response repeats the scopes the device named after `library`, including ones the relay doesn't know
   (such as `library.save`), and a chat app may ask for them again. The relay does nothing with them: it offers no tool
-  and allows no call because of a scope, and the device still checks every request.
+  and allows no call because of a scope, and the device still checks every request. Beside `library.save` the token
+  response also carries the device's `save` list, the sections it lets the chat app save in, on the same terms.
 - The relay starts again: it no longer exports a plain number, which the Workers runtime refuses.
 - Starting from a chat (`CHAT_START_APPS="tawny"`, off by default): Tawny's gateway answers the
   handshake, its tool list, its card and `links_to_save` before anyone signs in, and every library
