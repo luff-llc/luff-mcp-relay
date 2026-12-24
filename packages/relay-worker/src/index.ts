@@ -332,6 +332,7 @@ p{margin:0 0 1rem}
 code,.code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
 code{background:var(--card);border:1px solid var(--rule);border-radius:8px;padding:.1rem .35rem;font-size:.9em;word-break:break-all}
 .code{font-size:2.2rem;font-weight:600;letter-spacing:.08em;margin:.75rem 0 1rem}
+.returns b{display:block;font-size:1.6rem;line-height:1.25;overflow-wrap:anywhere}
 .note{color:var(--muted);font-size:.9rem}
 a{color:var(--accent)}
 .button{display:inline-block;background:var(--accent);color:var(--on-accent);text-decoration:none;font-weight:600;border-radius:999px;padding:.7rem 1.3rem;border:0;font-size:1rem;cursor:pointer}
@@ -1369,13 +1370,15 @@ ${card}`, 200, 'same-origin');
     const lead = app
       ? `${signInSteps(2, client.name, app.brand)}<h1>Allow ${escapeHTML(client.name)} in ${app.brand}</h1>
 <p>Open ${app.brand} on your ${app.devices}: the request is in ${placeOf(app)}. Check it shows this code, then choose <b>Allow</b>${app.scopes.includes('library.propose') ? ' (it reads), or <b>Allow Suggestions</b> (it also suggests changes you approve)' : ''}.</p><div class="code">${escapeHTML(code)}</div>
+<p class="returns">Then you return to <b>${escapeHTML(new URL(redirectUri).host)}</b></p>
 <p class="note" id="ends" data-ends="${Date.now() + 10 * 60_000}">This request ends in ten minutes.</p>
 <p id="state" class="note waiting">Waiting for you to allow it…</p>
-<p class="note">When you allow it, this page returns you to ${escapeHTML(client.name)} at <b>${escapeHTML(new URL(redirectUri).host)}</b>. It reaches your library through ${app.relayName}, which can read what it sends and receives; remove it any time in ${placeOf(app)}.</p>`
+<p class="note">If you didn’t just start this in ${escapeHTML(client.name)}, close this page. ${escapeHTML(client.name)} reaches your library through ${app.relayName}, which can read what it sends and receives; remove it any time in ${placeOf(app)}.</p>`
       : `${signInSteps(2, client.name)}<h1>Approve ${escapeHTML(client.name)} on your device</h1>
 <p>Compare this verification code with the one on the device that holds your library. Approve the connection there if the codes match.</p><div class="code">${escapeHTML(code)}</div>
+<p class="returns">Then you return to <b>${escapeHTML(new URL(redirectUri).host)}</b></p>
 <p id="state" class="note waiting">Waiting for approval…</p>
-<p class="note">After approval, you’ll return to ${escapeHTML(client.name)} at <b>${escapeHTML(new URL(redirectUri).host)}</b>. Ligature can read what this app sends and receives. You can remove its access on the device that holds your library.</p>`;
+<p class="note">If you didn’t just start this in ${escapeHTML(client.name)}, close this page. Ligature can read what this app sends and receives. You can remove its access on the device that holds your library.</p>`;
     return this.page(app ? `Allow in ${app.brand}` : 'Approve on your device', `${lead}
 <script>
 const ends = document.getElementById('ends');

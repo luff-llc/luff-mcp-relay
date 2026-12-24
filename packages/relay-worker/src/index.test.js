@@ -467,7 +467,7 @@ test('a chat app connects by OAuth: the user approves on a device, calls are sea
   assert.deepEqual(state.pairing, { name: 'Claude', clientId: registered.client_id, redirect: 'https://claude.ai/api/mcp/auth_callback', challenge,
     scopes: ['library.read', 'library.text', 'library.add', 'insights.write'],
     client: 'Chat app through Ligature. The relay can read what this app sends and receives.' }, 'the device is told the sign-in it approves');
-  assert.match(page, /return to Claude at <b>claude\.ai<\/b>/);
+  assert.match(page, /return to <b>claude\.ai<\/b>/);
   const expectedProof = createHmac('sha256', Buffer.from(secretHash, 'hex'))
     .update(`marginalia-oauth-pairing-v1\n${state.pairingBody}`).digest('base64url');
   assert.equal(state.pairingHeaders['x-marginalia-chat-proof'], expectedProof);
@@ -1325,6 +1325,8 @@ test('APNs requires an explicit operator topic before any provider request', asy
     { message: 'APNs credentials unavailable for push environment' });
 });
 
+const NONCE = '00112233445566778899aabbccddeeff'.repeat(2);
+
 /// One library with one registered chat app, and a sign-in started on its page.
 async function signInWith(state, { client_name = 'Synthetic chat', redirect = 'https://chat.example/callback' } = {}) {
   Object.assign(state, { approved: false, mcp: [], ...state });
@@ -1345,7 +1347,7 @@ async function signInWith(state, { client_name = 'Synthetic chat', redirect = 'h
 }
 
 test('the page makes the code from the sign-in and the device’s nonce, and collects only for that sign-in', async () => {
-  const state = { nonce: '00112233445566778899aabbccddeeff' };
+  const state = { nonce: NONCE };
   const flow = await signInWith(state);
   assert.equal(flow.response.status, 200);
   const digest = deviceDigest(state.pairing, state.nonce);
@@ -1368,21 +1370,22 @@ test('the page makes the code from the sign-in and the device’s nonce, and col
 
 test('only a device that sends no nonce has its own code shown', async () => {
   assert.match((await signInWith({})).html, /<div class="code">481-902<\/div>/);
-  for (const nonce of ['', 'short', null, 7, 'x'.repeat(129), 'not a nonce, but a long one']) {
+  for (const nonce of ['', 'short', null, 7, NONCE.toUpperCase(), NONCE.slice(1), `${NONCE}0`, ` ${NONCE.slice(1)}`]) {
     const flow = await signInWith({ opened: { nonce, code: '481-902' } });
     assert.equal(flow.response.status, 503, `nonce ${JSON.stringify(nonce)}`);
     assert.doesNotMatch(flow.html, /481-902/);
   }
-  const both = await signInWith({ nonce: '00112233445566778899aabbccddeeff', opened: { code: '481-902' } });
+  const both = await signInWith({ nonce: NONCE, opened: { code: '481-902' } });
   assert.doesNotMatch(both.html, /481-902/, 'the device’s own code is never shown beside a nonce');
 });
 
 test('the name the device hashes is the name the relay hashes', async () => {
-  const state = { nonce: '00112233445566778899aabbccddeeff' };
-  for (const client_name of ['\ufeff Café “研究” \u0085', '🧪'.repeat(80), `${'a'.repeat(59)}🧪b`, '\ud83e', ' \n ']) {
+  const state = { nonce: NONCE };
+  for (const client_name of ['\ufeff Café “研究” \u0085', '🧪'.repeat(80), `${'a'.repeat(59)}🧪b`, '\ud83e', ' \n ', '\u200b\u2060', 'Cl\u200baude\u202e\u00ad', '\u2800\u3164', '\u00a0Chat\u2003app\u2029', `${'a'.repeat(59)} b`]) {
     const flow = await signInWith(state, { client_name });
     const { name } = state.pairing;
     assert.equal(name, name.trim());
+    assert.doesNotMatch(name, /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]|[^\S ]/u);
     assert.ok(name.isWellFormed() && name.length > 0 && [...name].length <= 60 && Buffer.byteLength(name) <= 120, name);
     assert.match(flow.html, new RegExp(deviceCode(deviceDigest(state.pairing, state.nonce))));
   }
@@ -1390,7 +1393,7 @@ test('the name the device hashes is the name the relay hashes', async () => {
 
 test('a return address that parsers read differently cannot be registered', async () => {
   const { tunnel } = library();
-  for (const uri of ['https://claude.ai\\@evil.example/', 'https:/claude.ai/callback', 'https://claude.ai\t.evil.example/', 'https://CLAUDE.ai@evil.example/', 'https://bücher.example/', ' https://claude.ai/']) {
+  for (const uri of ['https://claude.ai\\@evil.example/', 'https:/claude.ai/callback', 'https://claude.ai\t.evil.example/', 'https://CLAUDE.ai@evil.example/', 'https://bücher.example/', ' https://claude.ai/', 'https://claude.ai/#', 'https://claude.ai/#x', 'https://@claude.ai/', 'https://claude.ai:/', 'https://claude.ai:x/', 'http://claude.ai/']) {
     const response = await tunnel.fetch(new Request(`https://relay.example/t/${id}/oauth/register`, { method: 'POST', body: JSON.stringify({ client_name: 'x', redirect_uris: [uri] }) }));
     assert.equal(response.status, 400, uri);
   }
