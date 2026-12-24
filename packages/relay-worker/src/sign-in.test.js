@@ -25,5 +25,5 @@ test('a name or return address that a device refuses is never sent to it', () =>
     if (set.name) { names++; assert.notEqual(chatName(set.name), set.name, name); }
     if (set.redirect) { addresses++; assert.equal(plainAddress(set.redirect), false, name); }
   }
-  assert.ok(names >= 13 && addresses >= 12, `${names} names, ${addresses} addresses`);
+  assert.ok(names >= 13 && addresses >= 14, `${names} names, ${addresses} addresses`);
 });

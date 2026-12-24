@@ -405,6 +405,18 @@
    }
   },
   {
+   "name": "a scheme in capitals",
+   "set": {
+    "redirect": "HTTPS://chat.example/cb"
+   }
+  },
+  {
+   "name": "port 0",
+   "set": {
+    "redirect": "https://chat.example:0/cb"
+   }
+  },
+  {
    "name": "a port with a zero in front",
    "set": {
     "redirect": "https://chat.example:0443/cb"
