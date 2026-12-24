@@ -82,7 +82,9 @@ the hosted agent. The relay charges unless it is set up for development with
 `RELAY_FREE = "development"`, which serves every library free; there is no other way to turn
 charging off. The relay asks LUFF's checker whether a library is covered for a kind of data: podcasts
 (Taupe), books (Sepia), saved (Tawny), notes (Fawn), kitchen (Stockpea), or `*` for a rented home, which covers
-every kind. `RELAY_CHECK_URL` is the checker's `POST …/check` address and the secret
+every kind. One kind opens only its own tools, at a library's own address (`/t/<id>/mcp`) too; on an
+app's gateway a section no purchase names counts as that app's. What goes through the sealed bridge is
+closed to the relay, so there any one paid kind is enough. `RELAY_CHECK_URL` is the checker's `POST …/check` address and the secret
 `RELAY_CHECK_TOKEN` its bearer. The relay verifies no purchase itself: it passes on the
 proofs its device sent (`entitlement` frames) and keeps none.
 

@@ -2,6 +2,9 @@
 
 ## Unreleased developer preview
 
+- A library's own address (`/t/<id>/mcp`) follows the same paid rule as `/mcp`: an app's purchase opens the tools for its
+  kind of data, and everything else needs a rented home. Before, any one paid kind opened every tool there. It takes one
+  JSON-RPC message at a time and the five methods the other addresses take, and never passes a tool for the library's receipts.
 - The code a person compares while a chat app signs in is made from the sign-in itself: its name, client ID, return
   address, PKCE challenge and scopes, with a nonce from the device. `POST /api/v1/pairings` now carries those details, with
   the client ID in `clientId`; `client` is still the sentence that says the relay can read the traffic. An approval for another sign-in is refused. A device that sends no

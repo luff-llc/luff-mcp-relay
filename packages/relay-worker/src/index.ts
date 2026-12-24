@@ -396,7 +396,7 @@ export function marginaliaRelayPage(origin: string): Response {
 // credential, stores nothing about these calls and logs nothing. Public vars only.
 const DOOR_PATH = '/door/mcp';
 const DOOR_METADATA_PATH = '/.well-known/oauth-protected-resource/door/mcp';
-const DOOR_METHODS = ['initialize', 'ping', 'notifications/initialized', 'tools/list', 'tools/call'];
+const CHAT_METHODS = ['initialize', 'ping', 'notifications/initialized', 'tools/list', 'tools/call'];
 const DOOR_TOKEN_MAX = 16_384;
 const DOOR_JWKS_MAX = 65_536;
 const DOOR_KEYS_FRESH_MS = 10 * 60_000;
@@ -631,7 +631,7 @@ export async function handleDoor(request: Request, env: Env, origin: string, con
   // A key given twice could mean two things to two readers, so such a body is refused.
   if (!isPlain(message) || message.jsonrpc !== '2.0' || typeof message.method !== 'string' || doorRepeatsKey(text)) return withCORS(json(400, { error: 'invalid_request' }));
   const call = { id: message.id, method: message.method };
-  if (!DOOR_METHODS.includes(message.method)) {
+  if (!CHAT_METHODS.includes(message.method)) {
     if (!Object.hasOwn(message, 'id')) return withCORS(new Response(null, { status: 202 }));
     return withCORS(json(200, { jsonrpc: '2.0', id: message.id ?? null, error: { code: -32601, message: 'This method is not available through the door.' } }));
   }
@@ -1612,6 +1612,9 @@ poll();
         ? `The device holding this library is not connected. Open ${this.appBrand} on your ${this.app?.devices ?? 'device'}.`
         : 'The device that holds your library is offline. Connect it and try again.');
     }
+    // An app's gateway and `/mcp` narrow the tools in their own `sealedCall`; a library's own address does it here.
+    const narrow = this.universal ? null : await this.narrowed(body, access);
+    if (narrow instanceof Response) return narrow;
     if (!this.universal) await this.count('chat');
     const reply = await this.sealedCall('POST', '/mcp', {
       authorization: `Bearer ${grant.token}`, 'content-type': 'application/json',
@@ -1624,7 +1627,40 @@ poll();
       await this.ctx.storage.delete(`grant:${session.grant}`);
       return this.unauthorized(tunnel, connectionEnded(grant.name, this.app, reply.body));
     }
+    if (narrow && reply.status === 200) {
+      const listed = narrow(reply.body);
+      if (listed === null) return error(502, 'device_error', 'The device’s tool list could not be read.');
+      return new Response(listed, { status: 200, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+    }
     return new Response(reply.body || null, { status: reply.status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+  }
+
+  /// Holds one message at a library's own address (`/t/<id>/mcp`) to what the library pays for: an app's purchase
+  /// opens the tools for its kind of data, a rented home all of them. A refusal, or for a tool list the way to
+  /// narrow the device's answer (null when that isn't a tool list), or null to pass the answer on.
+  private async narrowed(body: string, access: AccessStatus): Promise<Response | ((reply: string) => string | null) | null> {
+    const app = appGateway(await this.appName());
+    // `access.kinds` is for telling the person, so it leaves out `other`, which only a rented home has.
+    const covered = (await this.coveredKinds())?.kinds ?? null;
+    const message = readMessage(body);
+    if (!message) return error(400, 'invalid_request', 'Send one JSON-RPC message.');
+    const refuse = (text: string) => json(200, { jsonrpc: '2.0', id: message.id ?? null, error: { code: -32601, message: text } });
+    if (!CHAT_METHODS.includes(message.method ?? '')) return refuse('This method is not available through Ligature.');
+    if (message.method === 'tools/call') {
+      const name = message.params?.name;
+      if (typeof name !== 'string' || !opensTool(name, app, null)) return refuse('This tool is not available through Ligature.');
+      if (!opensTool(name, app, covered)) return refuse(accessNeeded(null, { ...access, code: 'otherKind' }));
+    }
+    if (message.method !== 'tools/list') return null;
+    return reply => {
+      try {
+        const answer = JSON.parse(reply) as { error?: unknown; result?: { tools?: { name?: unknown }[] } };
+        if (answer.error) return reply;
+        if (!Array.isArray(answer.result?.tools)) return null;
+        answer.result.tools = answer.result.tools.filter(tool => typeof tool?.name === 'string' && opensTool(tool.name, app, covered));
+        return JSON.stringify(answer);
+      } catch { return null; }
+    };
   }
 
   private tag(socket: WebSocket): SocketTag | null {
@@ -2036,6 +2072,13 @@ export function kindOfTool(name: string, app: AppGatewayConfig | null = null): s
   const within = (root: string) => namespace === root || namespace.startsWith(`${root}.`) || namespace.startsWith(`${root}_`);
   return Object.values(APP_GATEWAYS).find(owner => owner.namespaces.some(within))?.kind ?? 'other';
 }
+/// Whether a library that pays for these kinds may use a tool: its own kind's, or any with a rented home. Null
+/// `covered` is a relay that isn't charging. A paired chat app never reads the library's receipts.
+function opensTool(name: string, app: AppGatewayConfig | null, covered: string[] | null): boolean {
+  if (name.split('__')[0].startsWith('library.purchases')) return false;
+  const kind = kindOfTool(name, app);
+  return covered === null || kind === null || covered.includes(kind);
+}
 /// The App Store `appAccountToken` an app sets on a purchase for a library: the first 16 bytes
 /// of SHA-256("luff-library:" + library ID), as a UUID. It ties the purchase to the library.
 export async function libraryAccountToken(library: string): Promise<string> {
@@ -2177,13 +2220,11 @@ export class Gateway extends Tunnel {
   private toolAllowed(name: string, covered: string[] | null = null): boolean {
     const listed = Object.hasOwn(this.toolAnnotations, name)
       || (!this.toolsFixed && (COLOPHON_TOOL.test(name) || (this.app?.plainTools && PLAIN_TOOL.test(name))) && !NEVER_FORWARDED_TOOLS.includes(name));
-    // A paired chat app never reads the library's receipts.
-    if (!listed || name.split('__')[0].startsWith('library.purchases')) return false;
-    if (covered === null) return listed;
+    if (!listed) return false;
     // While the relay charges, a tool reads only a kind of data the library's purchases cover.
-    const kind = kindOfTool(name, this.app);
+    // On an app's own gateway, a section no purchase names counts as that app's.
     const own = this.app?.kind;
-    return kind === null || covered.includes(kind) || (kind === 'other' && own !== undefined && covered.includes(own));
+    return opensTool(name, this.app, covered && own && covered.includes(own) ? [...covered, 'other'] : covered);
   }
 
   protected override async chatAvailable(tunnel?: string): Promise<boolean> {
@@ -2211,7 +2252,7 @@ export class Gateway extends Tunnel {
         return { status: 400, body: JSON.stringify({ error: 'invalid_request' }) };
       }
       const savesLinks = message.params?.name === 'save_links' && ownsTool(start, 'save_links');
-      if (!['initialize', 'ping', 'notifications/initialized', 'tools/list', 'tools/call'].includes(message.method)
+      if (!CHAT_METHODS.includes(message.method)
         || (message.method === 'tools/call' && (typeof message.params?.name !== 'string' || !this.toolAllowed(savesLinks ? 'reading.saved__capture' : message.params.name, covered)))) {
         return { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: message.id ?? null, error: { code: -32601, message: this.appBrand ? `This tool or method is not available through this ${this.appBrand} connector.` : 'This tool or method is not available through Ligature.' } }) };
       }

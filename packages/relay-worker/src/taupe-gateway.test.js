@@ -777,6 +777,50 @@ test('while charging, saving links needs the library’s saved links to be paid 
   });
 });
 
+test('at a library’s own address, one paid kind opens only its own tools and a rented home opens the rest', async () => {
+  const address = `/t/${tunnelId}/mcp`;
+  const token = 'mca_synthetic_own_address';
+  const connect = async (app = null) => {
+    const h = harness({ app });
+    await h.ready;
+    const library = h.libraries.get(tunnelId);
+    const resource = origin + address;
+    library.store.set(`access:${createHash('sha256').update(token).digest('base64url')}`, { grant: 'g1', expires: Date.now() + 60_000 });
+    library.store.set('grant:g1', { token: 'mrg_taupe_device_key', name: 'Synthetic Chat', clientId: 'mcc_1', created: Date.now(), resource });
+    h.state.tools = ['library__status', 'reading.books__list', 'reading.saved__list', 'kitchen__add', 'add_to_list', 'library.purchases__list'].map(name => ({ name }));
+    h.state.tool = () => ({ result: { content: [] } });
+    const ask = async (method, params) => (await h.call(address, h.mcp(token, method, params))).json();
+    return { h, library, ask, names: async () => (await ask('tools/list')).result.tools.map(tool => tool.name) };
+  };
+  const all = ['library__status', 'reading.books__list', 'reading.saved__list', 'kitchen__add', 'add_to_list'];
+  const { h, library, ask, names } = await connect();
+  assert.deepEqual(await names(), all, 'a relay that doesn’t charge passes everything but receipts');
+
+  library.tunnel.env.RELAY_FREE = undefined;
+  cover(h, ['books']);
+  assert.deepEqual(await names(), ['library__status', 'reading.books__list']);
+  h.state.mcp.length = 0;
+  for (const name of ['reading.saved__list', 'kitchen__add', 'add_to_list']) {
+    assert.match((await ask('tools/call', { name })).error.message, /covers books\. .*rented home/, name);
+  }
+  assert.match((await ask('tools/call', { name: 'library.purchases__list' })).error.message, /not available/);
+  assert.match((await ask('tools/call')).error.message, /not available/);
+  assert.match((await ask('resources/read', { uri: 'x' })).error.message, /not available/);
+  const several = await h.call(address, { ...h.mcp(token, 'ping'), body: JSON.stringify([{ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'reading.saved__list' } }]) });
+  assert.equal(several.status, 400, 'a batch can’t carry a call past the check');
+  assert.equal(h.state.mcp.length, 0, 'nothing refused reached the device');
+  assert.ok((await ask('tools/call', { name: 'reading.books__list' })).result);
+
+  cover(h, ['*']);
+  assert.deepEqual(await names(), all, 'a rented home opens the whole library');
+  assert.ok((await ask('tools/call', { name: 'add_to_list' })).result);
+
+  const sepia = await connect('sepia');
+  sepia.library.tunnel.env.RELAY_FREE = undefined;
+  cover(sepia.h, ['books', 'saved']);
+  assert.deepEqual(await sepia.names(), ['library__status', 'reading.books__list', 'reading.saved__list']);
+});
+
 test('a new app joins with one description: plain tool names count as its own data, and its hints pass through', async () => {
   relay.APP_GATEWAYS.pantry = { key: 'pantry', brand: 'Pantry', relayName: 'Ligature', devices: 'iPhone', scopes: ['library.read'], resourceName: 'Pantry', instructions: 'Synthetic.',
     tools: null, plainTools: true, kind: 'pantry', kindWords: 'groceries', namespaces: ['pantry'], place: 'Settings › Access' };
