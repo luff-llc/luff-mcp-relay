@@ -6,7 +6,7 @@
   address, PKCE challenge and scopes, with a nonce from the device. `POST /api/v1/pairings` now carries those details, with
   the client ID in `clientId`; `client` is still the sentence that says the relay can read the traffic. An approval for another sign-in is refused. A device that sends no
   `nonce` still has its own code shown. The page names the address it returns to, and a return address that URL parsers
-  read differently can't be registered. See [the device contract](docs/device-contract.md).
+  read differently, or with a fragment, can't be registered. Names lose characters that show nothing. See [the device contract](docs/device-contract.md).
 - `CHAT_ADD_PAGES` (optional): without a connected library, Tawny's card and `links_to_save` offer the app's own page
   with the chosen links in its address, so a person can save them on their own device. The relay stores nothing.
 - The token response repeats the scopes the device named after `library`, including ones the relay doesn't know

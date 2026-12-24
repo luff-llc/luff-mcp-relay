@@ -62,15 +62,20 @@ The details are `name`, `clientId`, `redirect` (the exact address the person
 returns to), `challenge` (the S256 PKCE challenge) and `scopes`. `client` is a sentence for the person, saying
 that the relay can read what the app sends and receives; show it, or say the same, before they
 approve. The device answers `id`,
-`secret` and `nonce`: at least 128 fresh random bits, made after it has the details, as
-22 to 128 characters of `A-Z a-z 0-9 _ -`. Both sides then make the code themselves:
+`secret` and `nonce`: 256 fresh random bits, made after it has the details, as 64
+lower-case hex digits, drawn again while a waiting request has the same code. Both sides then make the code themselves:
 
 1. SHA-256 over `colophon/chat-sign-in/1`, a line feed, and the canonical JSON (RFC 8785) of
    `name`, `client` (the value of `clientId`, not the sentence), `redirect`, `challenge`, `scopes` (sorted, each once), `ends` (null here)
    and `nonce`.
 2. The first 12 hex digits as a number, modulo 1,000,000, written `000-000`.
 
-The device shows that code and the return address. The approved answer carries `state`,
+Hash `name` and `clientId` as sent. The relay sends a name without control characters, characters
+that show nothing or a space around it, at most 120 bytes, and a return address of plain ASCII
+without a backslash, user part, fragment or empty port, on https or the same computer.
+
+The device shows that code and, as prominently, the return address: someone who sends a person
+their own sign-in link gets a matching code too. The approved answer carries `state`,
 `token`, `scopes` and `digest`, the hash above as 64 lower-case hex digits; the relay refuses
 an approval with any other digest. A device that sends no `nonce` makes its own `code` and
 returns no `digest`; the page then shows that code. A `nonce` the relay can't use is an error,
