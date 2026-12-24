@@ -8,7 +8,8 @@
 | Grok custom connector | Protocol-shaped synthetic client | Not verified for this extraction |
 | Node API / stdio bridge | Source tests and installed-tarball checks | Real native-device journey required |
 | Cloudflare Workers | Types/build and local runtime demo | Staging deployment and durable upgrade acceptance required |
-| SSE, resources, prompts, subscriptions | Not implemented on root MCP | Unsupported |
+| Tawny card (MCP Apps, `CHAT_START_APPS`) | Synthetic device, and a synthetic chat app page in Chromium | Not verified in any vendor's chat app |
+| SSE, resources, prompts, subscriptions | Not implemented on root MCP (app gateways that start in chats serve one card resource) | Unsupported |
 | Downstream provider OAuth | No adapter | Unsupported |
 
 `npm test` runs actual Worker routing/authentication code transpiled in Node with

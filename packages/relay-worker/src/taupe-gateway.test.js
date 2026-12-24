@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import ts from 'typescript';
+import { workerSource } from './worker-source.mjs';
 
 // Settings like a deployment that serves Taupe and an older reader app: one origin, two wake topics, Taupe on scoped keys.
 globalThis.RELAY_TEST_DEFAULTS = { RELAY_ORIGIN: 'https://relay.example', RELAY_FREE: 'development', APNS_TOPICS: 'org.marginalia.reader,org.luff.taupe', APNS_SCOPED_TOPICS: 'org.luff.taupe' };
@@ -12,7 +12,7 @@ globalThis.WebSocketRequestResponsePair = class {
   constructor(request, response) { this.request = request; this.response = response; }
 };
 
-const source = await readFile(new URL('./index.ts', import.meta.url), 'utf8');
+const source = await workerSource();
 const moduleSource = ts.transpile(source.replace(
   "import { DurableObject } from 'cloudflare:workers';",
   'class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = new Proxy(env ?? {}, { get: (target, name) => name in target ? target[name] : globalThis.RELAY_TEST_DEFAULTS[name] }); } }',
@@ -89,6 +89,10 @@ function harness({ paywall = false, app = 'taupe' } = {}) {
       state.mcp.push({ headers, message });
       if (state.revoked) reply = { status: 401, body: JSON.stringify({ error: { code: 'unauthorized' } }) };
       else if (message.method === 'tools/list' && state.tools) reply = { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { tools: state.tools } }) };
+      else if (message.method === 'tools/call' && state.tool) {
+        const answered = state.tool(message.params);
+        reply = answered ? { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: message.id, ...answered }) } : { status: 504, body: '{}' };
+      }
       else if (message.method === 'tools/list') reply = { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: message.id,
         result: { tools: [
           { name: 'library__status', title: 'Library status', description: 'Check library status.', inputSchema: { type: 'object' } },
@@ -564,4 +568,159 @@ test('a chat app never sees the library’s receipts, even with every kind open'
   assert.deepEqual(listed.result.tools.map(tool => tool.name), ['library__status', 'reading.books__list']);
   const refused = await (await h.call('/sepia/mcp', h.mcp(tokens.access_token, 'tools/call', { name: 'library.purchases__list' }))).json();
   assert.equal(refused.error.code, -32601);
+});
+
+/// A gateway with chat starts on, as an operator sets it.
+async function startingInChats(run, setting = 'tawny') {
+  globalThis.RELAY_TEST_DEFAULTS.CHAT_START_APPS = setting;
+  try { return await run(); } finally { delete globalThis.RELAY_TEST_DEFAULTS.CHAT_START_APPS; }
+}
+const message = (method, params) => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, ...(params ? { params } : {}) }) });
+
+async function tawnyToken(h) {
+  const client = await register(h, '/tawny/oauth/register');
+  const resource = `${origin}/tawny/mcp`;
+  const picked = await selectedPairing(h, client.client_id, { route: 'tawny', resource });
+  assert.match(picked.selectorHTML, /returns you to <b>chat\.example<\/b>/, 'the sign-in page names where it goes back to');
+  const requestId = /request=([^"&]+)/.exec(picked.selectedHTML)?.[1];
+  h.state.approved = true;
+  const approved = await (await h.call(`/tawny/oauth/authorize/status?request=${requestId}`)).json();
+  const tokens = await (await h.call('/tawny/oauth/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'authorization_code', code: new URL(approved.redirect).searchParams.get('code'), client_id: client.client_id,
+      redirect_uri: callback, code_verifier: verifier, resource }).toString() })).json();
+  return tokens.access_token;
+}
+
+test('starting in a chat is off unless an operator names the app, and never opens another app’s gateway', async () => {
+  const h = harness({ app: 'tawny' });
+  await h.ready;
+  for (const setting of ['', 'taupe,sepia,fawn']) {
+    await startingInChats(async () => {
+      for (const path of ['/tawny/mcp', '/taupe/mcp', '/sepia/mcp', '/mcp']) assert.equal((await h.call(path, message('tools/list'))).status, 401, `${path} with "${setting}"`);
+    }, setting);
+  }
+  await startingInChats(async () => {
+    for (const path of ['/taupe/mcp', '/sepia/mcp', '/mcp']) assert.equal((await h.call(path, message('tools/list'))).status, 401, path);
+  });
+});
+
+test('before signing in a chat app sees the tools and the card and can show links; every library call is a 401', async () => {
+  const h = harness({ app: 'tawny' });
+  await h.ready;
+  await startingInChats(async () => {
+    const ask = async (method, params) => (await (await h.call('/tawny/mcp', message(method, params))).json()).result;
+    const hello = await ask('initialize', { protocolVersion: '2025-06-18' });
+    assert.equal(hello.protocolVersion, '2025-06-18');
+    assert.deepEqual(hello.capabilities.extensions['io.modelcontextprotocol/ui'].mimeTypes, ['text/html;profile=mcp-app']);
+    const { tools } = await ask('tools/list');
+    assert.deepEqual(tools.filter(tool => tool.securitySchemes[0].type === 'noauth').map(tool => tool.name), ['links_to_save']);
+    for (const tool of tools) assert.ok(tool.title && tool.annotations && tool.name.length <= 64, tool.name);
+    const { contents } = await ask('resources/read', { uri: tools[0]._meta.ui.resourceUri });
+    assert.equal(contents[0].mimeType, 'text/html;profile=mcp-app');
+    assert.deepEqual(contents[0]._meta.ui.csp, { connectDomains: [], resourceDomains: [] });
+
+    const shown = await ask('tools/call', { name: 'links_to_save', arguments: { links: [
+      { url: 'https://www.example.com/a?utm_source=x&id=4', title: ' The  first ' }, { url: 'https://www.example.com/a?id=4' },
+      { url: 'javascript:alert(1)' }, { url: 'https://me:pw@example.com/' }, { url: 'https://example.net/' }] } });
+    assert.deepEqual(shown.structuredContent, { ok: true, tool: 'links_to_save', connected: false, left: 2, links: [
+      { url: 'https://www.example.com/a?id=4', title: 'The first', site: 'example.com' }, { url: 'https://example.net/', title: 'example.net', site: 'example.net' }] });
+
+    for (const name of ['save_links', 'reading.saved__items', 'reading.saved__capture', 'nonsense']) {
+      const refused = await h.call('/tawny/mcp', message('tools/call', { name, arguments: { links: [{ url: 'https://example.com' }] } }));
+      assert.equal(refused.status, 401, name);
+      assert.match(refused.headers.get('www-authenticate'), /resource_metadata="https:\/\/relay\.example\/\.well-known\/oauth-protected-resource\/tawny\/mcp", error="invalid_token", scope="library"/);
+    }
+    const wrong = await h.call('/tawny/mcp', { ...message('tools/list'), headers: { authorization: 'Bearer mca_wrong' } });
+    assert.equal(wrong.status, 401, 'a wrong key is refused, not treated as no key');
+  });
+  assert.equal(h.state.mcp.length, 0, 'no device was asked');
+});
+
+test('a connected chat saves links through the device’s own search and capture, once each, and says what became of each', async () => {
+  const h = harness({ app: 'tawny' });
+  await h.ready;
+  await startingInChats(async () => {
+    const token = await tawnyToken(h);
+    const calls = [];
+    const reply = structuredContent => ({ result: { content: [], structuredContent } });
+    const captures = { 'https://example.com/new': reply({ ok: true, result: { effect: 'proposed' } }), 'https://example.com/direct': reply({ ok: true, result: { effect: 'written' } }),
+      'https://example.com/refused': reply({ ok: false, reason: 'limit' }), 'https://example.com/lost': null, 'https://example.com/readonly': { error: { code: -32602, message: 'unknown tool' } } };
+    h.state.tool = params => {
+      calls.push(params);
+      if (params.name === 'reading.saved__items') return reply({ ok: true, result: { value: { value: { rows: params.arguments.query.search === 'example.com/have' ? [{ url: 'https://example.com/have' }] : [] } } } });
+      return captures[params.arguments.url];
+    };
+    const links = ['new', 'direct', 'refused', 'lost', 'readonly', 'have'].map(name => ({ url: `https://example.com/${name}` }));
+    const save = async () => (await (await h.call('/tawny/mcp', h.mcp(token, 'tools/call', { name: 'save_links', arguments: { links } }))).json()).result;
+    const saved = await save();
+    assert.deepEqual(saved.structuredContent.links.map(link => link.state), ['waiting', 'saved', 'failed', 'uncertain', 'notAllowed', 'already']);
+    assert.match(saved.content[0].text, /not saved yet/);
+    const captured = () => calls.filter(call => call.name === 'reading.saved__capture');
+    assert.equal(captured().length, 5, 'one capture a link, none for the one already there, and no retry');
+    assert.ok(h.state.mcp.every(call => call.headers.authorization === 'Bearer mrg_taupe_device_key'), 'the device checks this chat’s own key');
+    await save();
+    const ids = captured().filter(call => call.arguments.url.endsWith('/new')).map(call => [call.arguments.id, call._meta['colophon/requestId']]);
+    assert.deepEqual(ids[0], ids[1], 'asking again names the same save');
+
+    h.state.tools = [{ name: 'reading.saved__items', inputSchema: {} }, { name: 'library.purchases__list', inputSchema: {} }];
+    const { tools } = (await (await h.call('/tawny/mcp', h.mcp(token, 'tools/list'))).json()).result;
+    assert.deepEqual(tools.map(tool => [tool.name, Boolean(tool._meta?.ui)]), [['links_to_save', true], ['save_links', true], ['reading.saved__items', true]]);
+
+    // The device leaves: the chat is told so in words, and the connector keeps its tools.
+    const device = h.libraries.get(tunnelId);
+    device.sockets.length = 0; device.tunnel.activeSocket = null;
+    const away = (await (await h.call('/tawny/mcp', h.mcp(token, 'tools/call', { name: 'reading.saved__items', arguments: {} }))).json()).result;
+    assert.equal(away.isError, true);
+    assert.match(away.content[0].text, /Open Tawny there/);
+    assert.ok((await (await h.call('/tawny/mcp', h.mcp(token, 'tools/list'))).json()).result.tools.length > 2);
+    // Removed on the phone: the chat app must connect again.
+    device.sockets.push(h.phone); h.state.revoked = true;
+    assert.equal((await h.call('/tawny/mcp', h.mcp(token, 'tools/call', { name: 'save_links', arguments: { links } }))).status, 401);
+  });
+});
+
+test('while charging, saving links needs the library’s saved links to be paid for', async () => {
+  const h = harness({ app: 'tawny' });
+  await h.ready;
+  await startingInChats(async () => {
+    const token = await tawnyToken(h);
+    h.libraries.get(tunnelId).tunnel.env.RELAY_FREE = undefined;
+    const link = { name: 'save_links', arguments: { links: [{ url: 'https://example.com/' }] } };
+    cover(h, []);
+    const unpaid = (await (await h.call('/tawny/mcp', h.mcp(token, 'tools/call', link))).json()).result;
+    assert.equal(unpaid.structuredContent.reason, 'paidAccess');
+    cover(h, ['books']);
+    const other = await (await h.call('/tawny/mcp', h.mcp(token, 'tools/call', link))).json();
+    assert.ok(other.error || other.result.isError, 'paid books do not open saved links');
+    assert.equal(h.state.mcp.length, 0);
+  });
+});
+
+test('a new app joins with one description: plain tool names count as its own data, and its hints pass through', async () => {
+  relay.APP_GATEWAYS.pantry = { key: 'pantry', brand: 'Pantry', relayName: 'Ligature', devices: 'iPhone', scopes: ['library.read'], resourceName: 'Pantry', instructions: 'Synthetic.',
+    tools: null, plainTools: true, kind: 'pantry', kindWords: 'groceries', namespaces: ['pantry'], place: 'Settings › Access' };
+  try {
+    assert.equal(relay.kindOfTool('pantry.items__list'), 'pantry');
+    assert.equal(relay.kindOfTool('add_to_list'), 'other', 'a plain name is nobody’s data without its app');
+    const h = harness({ app: 'pantry' });
+    await h.ready;
+    const client = await register(h, '/pantry/oauth/register');
+    const resource = `${origin}/pantry/mcp`;
+    const picked = await selectedPairing(h, client.client_id, { route: 'pantry', resource });
+    assert.match(picked.selectorHTML, /In Pantry, open Settings › Access, and enter/);
+    h.state.approved = true;
+    const approved = await (await h.call(`/pantry/oauth/authorize/status?request=${/request=([^"&]+)/.exec(picked.selectedHTML)[1]}`)).json();
+    const { access_token: token } = await (await h.call('/pantry/oauth/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'authorization_code', code: new URL(approved.redirect).searchParams.get('code'), client_id: client.client_id,
+        redirect_uri: callback, code_verifier: verifier, resource }).toString() })).json();
+    const annotations = { readOnlyHint: false, destructiveHint: true };
+    h.state.tools = [{ name: 'throw_away', annotations }, { name: 'collect_link' }, { name: 'save_links' }, { name: 'library.purchases__list' }, { name: 'reading.books__list' }];
+    const listed = async () => (await (await h.call('/pantry/mcp', h.mcp(token, 'tools/list'))).json()).result.tools;
+    assert.deepEqual((await listed()).map(tool => tool.name), ['throw_away', 'reading.books__list']);
+    assert.deepEqual((await listed())[0].annotations, annotations);
+    h.libraries.get(tunnelId).tunnel.env.RELAY_FREE = undefined;
+    cover(h, ['pantry']);
+    h.libraries.get(tunnelId).store.set('check:pantry', { covered: true, until: Date.now() + 60_000 });
+    assert.deepEqual((await listed()).map(tool => tool.name), ['throw_away'], 'its purchase covers its own data only');
+  } finally { delete relay.APP_GATEWAYS.pantry; }
 });

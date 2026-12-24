@@ -3,6 +3,16 @@
 ## Unreleased developer preview
 
 - The relay starts again: it no longer exports a plain number, which the Workers runtime refuses.
+- Starting from a chat (`CHAT_START_APPS="tawny"`, off by default): Tawny's gateway answers the
+  handshake, its tool list, its card and `links_to_save` before anyone signs in, and every library
+  call with a 401 that names the scope, so a chat app can offer to connect. The card (MCP Apps)
+  shows links to save, saved articles and the reader. `save_links` runs the device's own search
+  and capture for each link and reports each outcome. On this gateway an offline device or missing
+  paid access is told as a tool result instead of an HTTP error.
+- An app is one entry in `APP_GATEWAYS`: its wording, its kind of data and namespaces, and whether
+  its device's tools have plain names (`plainTools`), which then count as that kind. `APP_KINDS`
+  is gone. The device's tool hints pass through unchanged where the relay has no list of its own.
+- The sign-in page names the host it returns to; a loopback redirect matches on any port.
 - A library covered only by a rented home can prove itself to the relay with a member-signed
   Colophon call (`membership: {headers, body}` in the `entitlement` frame, body `{library, tunnel}`).
   The relay checks the body names this tunnel and library and passes `{tunnel, headers, body}` to
