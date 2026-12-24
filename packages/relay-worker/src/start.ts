@@ -47,6 +47,8 @@ const OWN_TOOLS: Json[] = [
     securitySchemes: signedIn, _meta: card },
 ];
 
+export const RELAY_TOOLS = OWN_TOOLS.map(tool => String(tool.name));
+
 /// How the device's own tools are shown: a title for the chat app, and the card where one exists.
 const SHOWN: Record<string, { title: string; card: boolean }> = {
   'reading.saved__items': { title: 'Show saved articles', card: true },

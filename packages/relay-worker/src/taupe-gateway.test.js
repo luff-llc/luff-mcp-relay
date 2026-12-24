@@ -695,3 +695,32 @@ test('while charging, saving links needs the library’s saved links to be paid 
     assert.equal(h.state.mcp.length, 0);
   });
 });
+
+test('a new app joins with one description: plain tool names count as its own data, and its hints pass through', async () => {
+  relay.APP_GATEWAYS.pantry = { key: 'pantry', brand: 'Pantry', relayName: 'Ligature', devices: 'iPhone', scopes: ['library.read'], resourceName: 'Pantry', instructions: 'Synthetic.',
+    tools: null, plainTools: true, kind: 'pantry', kindWords: 'groceries', namespaces: ['pantry'], place: 'Settings › Access' };
+  try {
+    assert.equal(relay.kindOfTool('pantry.items__list'), 'pantry');
+    assert.equal(relay.kindOfTool('add_to_list'), 'other', 'a plain name is nobody’s data without its app');
+    const h = harness({ app: 'pantry' });
+    await h.ready;
+    const client = await register(h, '/pantry/oauth/register');
+    const resource = `${origin}/pantry/mcp`;
+    const picked = await selectedPairing(h, client.client_id, { route: 'pantry', resource });
+    assert.match(picked.selectorHTML, /In Pantry, open Settings › Access, and enter/);
+    h.state.approved = true;
+    const approved = await (await h.call(`/pantry/oauth/authorize/status?request=${/request=([^"&]+)/.exec(picked.selectedHTML)[1]}`)).json();
+    const { access_token: token } = await (await h.call('/pantry/oauth/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'authorization_code', code: new URL(approved.redirect).searchParams.get('code'), client_id: client.client_id,
+        redirect_uri: callback, code_verifier: verifier, resource }).toString() })).json();
+    const annotations = { readOnlyHint: false, destructiveHint: true };
+    h.state.tools = [{ name: 'throw_away', annotations }, { name: 'collect_link' }, { name: 'save_links' }, { name: 'library.purchases__list' }, { name: 'reading.books__list' }];
+    const listed = async () => (await (await h.call('/pantry/mcp', h.mcp(token, 'tools/list'))).json()).result.tools;
+    assert.deepEqual((await listed()).map(tool => tool.name), ['throw_away', 'reading.books__list']);
+    assert.deepEqual((await listed())[0].annotations, annotations);
+    h.libraries.get(tunnelId).tunnel.env.RELAY_FREE = undefined;
+    cover(h, ['pantry']);
+    h.libraries.get(tunnelId).store.set('check:pantry', { covered: true, until: Date.now() + 60_000 });
+    assert.deepEqual((await listed()).map(tool => tool.name), ['throw_away'], 'its purchase covers its own data only');
+  } finally { delete relay.APP_GATEWAYS.pantry; }
+});

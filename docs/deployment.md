@@ -105,6 +105,9 @@ bindings and migration `v4`. Without `RELAY_CHECK_URL` and `RELAY_CHECK_TOKEN` a
 refuses every library (it can't check any). Optional Directory verification uses
 the `OPENAI_APPS_CHALLENGE` secret; it is unrelated to OAuth.
 
+To add an app, add its entry to `APP_GATEWAYS`; nothing else names it. Its `kind` must be known to
+the checker before a charging relay runs with it, because every library is asked about every kind.
+
 `CHAT_START_APPS` (optional, off by default) names the app gateways a person can start from in a
 chat, such as `tawny`. Without a bearer key such a gateway answers `initialize`, `tools/list`, the
 card resource and `links_to_save`; none of these reaches a device or stores anything. All other
