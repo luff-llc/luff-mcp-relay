@@ -1,5 +1,5 @@
 /// What a chat sees of Stockpea before anyone signs in: five of the tools a device lists, word for word as
-/// `stockpea mcp` lists them (luff-llc/stockpea, cli/src/mcp/tools.ts). The device's own list replaces them.
+/// `stockpea mcp` lists them. The device's own list replaces them after sign-in.
 import type { ChatStart } from './start.js';
 
 export const STOCKPEA_START: ChatStart = {
