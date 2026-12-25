@@ -872,6 +872,7 @@ test('Stockpea’s plain tools are its own data, and a purchase for another app 
   assert.equal(relay.kindOfTool('add_to_list', relay.appGateway('tawny')), 'other');
   assert.deepEqual(app.scopes, ['library.read', 'library.propose']);
   assert.match(relay.accessNeeded(app, { code: 'otherKind', kinds: ['podcasts'] }), /covers podcasts, not groceries in Stockpea\./);
+  assert.match(relay.connectionEnded('Chat', app, '{}'), /in Stockpea: Household › Library › Access › Chat Apps\./);
 });
 
 test('any app can say what a chat sees before signing in; without a card or tools of its own, every call is a 401', async () => {

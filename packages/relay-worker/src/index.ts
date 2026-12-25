@@ -2324,7 +2324,7 @@ export const APP_GATEWAYS: Record<string, AppGatewayConfig> = {
     scopes: ['library.read', 'library.propose'], resourceName: 'Tawny library', tools: null, instructions: appInstructions('Tawny', 'read-later library'), start: TAWNY_START },
   fawn: { key: 'fawn', kind: 'notes', kindWords: 'notes', namespaces: ['notes', 'marks', 'connections'], brand: 'Fawn', relayName: 'Ligature', devices: 'iPhone, iPad or Mac',
     scopes: ['library.read', 'library.propose'], resourceName: 'Fawn library', tools: null, instructions: appInstructions('Fawn', 'notes workspace') },
-  stockpea: { key: 'stockpea', kind: 'kitchen', kindWords: 'groceries', namespaces: ['kitchen'], plainTools: true, brand: 'Stockpea', relayName: 'Ligature', devices: 'iPhone',
+  stockpea: { key: 'stockpea', kind: 'kitchen', kindWords: 'groceries', namespaces: ['kitchen'], plainTools: true, brand: 'Stockpea', relayName: 'Ligature', devices: 'iPhone', place: 'Household › Library › Access › Chat Apps',
     scopes: ['library.read', 'library.propose'], resourceName: 'Stockpea kitchen', tools: null, instructions: STOCKPEA_INSTRUCTIONS, start: STOCKPEA_START, awaitsChecker: true },
 };
 export function appGateway(key: unknown): AppGatewayConfig | null {
