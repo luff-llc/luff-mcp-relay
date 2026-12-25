@@ -815,6 +815,7 @@ test('at a library’s own address, one paid kind opens only its own tools and a
     assert.match((await ask('tools/call', { name })).error.message, /covers books\. .*rented home/, name);
   }
   assert.match((await ask('tools/call', { name: 'library.purchases__list' })).error.message, /not available/);
+  assert.match((await ask('tools/call', { name: 'library_purchases__list' })).error.message, /not available/);
   assert.match((await ask('tools/call')).error.message, /not available/);
   assert.match((await ask('resources/read', { uri: 'x' })).error.message, /not available/);
   const several = await h.call(address, { ...h.mcp(token, 'ping'), body: JSON.stringify([{ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'reading.saved__list' } }]) });

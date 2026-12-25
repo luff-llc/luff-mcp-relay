@@ -68,6 +68,10 @@ test('tool namespaces map to the kind of data a purchase covers', () => {
   assert.equal(relay.kindOfTool('reading.books__setPlan'), 'books');
   assert.equal(relay.kindOfTool('reading.projects__list'), 'books');
   assert.equal(relay.kindOfTool('reading.saved__list'), 'saved');
+  // The same sections, spelled for a chat app that refuses a dot.
+  assert.equal(relay.kindOfTool('reading_books__setPlan'), 'books');
+  assert.equal(relay.kindOfTool('reading_saved__agent_look'), 'saved');
+  assert.equal(relay.kindOfTool('reading_savedly__list'), 'other');
   assert.equal(relay.kindOfTool('notes__notes'), 'notes');
   assert.equal(relay.kindOfTool('kitchen__list'), 'kitchen');
   assert.equal(relay.kindOfTool('weather__now'), 'other');

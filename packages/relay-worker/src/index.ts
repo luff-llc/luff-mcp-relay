@@ -2067,20 +2067,22 @@ export interface AppGatewayConfig {
 /// for certain type of data and rented home gets full library").
 /// Given the environment, only the kinds that relay may ask the checker about.
 const appKinds = (env?: unknown): string[] => Object.values(APP_GATEWAYS).filter(app => env === undefined || served(app, env)).map(app => app.kind);
+/// A device may offer `reading.saved__items` as `reading_saved__items`, for chat apps that refuse a dot; both name one section.
+const sectionOf = (name: string): string => name.split('__')[0].replaceAll('.', '_');
 /// The kind a tool reads: from its Colophon namespace, or for an app with plain tool names the
 /// app's own. Null for `library__` tools, which every covered library may use, and 'other' for a
 /// namespace no app's purchase names.
 export function kindOfTool(name: string, app: AppGatewayConfig | null = null): string | null {
   if (app?.plainTools && PLAIN_TOOL.test(name)) return app.kind;
-  const namespace = name.split('__')[0];
-  if (namespace === 'library') return null;
-  const within = (root: string) => namespace === root || namespace.startsWith(`${root}.`) || namespace.startsWith(`${root}_`);
+  const section = sectionOf(name);
+  if (section === 'library') return null;
+  const within = (root: string) => `${section}_`.startsWith(`${root.replaceAll('.', '_')}_`);
   return Object.values(APP_GATEWAYS).find(owner => owner.namespaces.some(within))?.kind ?? 'other';
 }
 /// Whether a library that pays for these kinds may use a tool: its own kind's, or any with a rented home. Null
 /// `covered` is a relay that isn't charging. A paired chat app never reads the library's receipts.
 function opensTool(name: string, app: AppGatewayConfig | null, covered: string[] | null): boolean {
-  if (name.split('__')[0].startsWith('library.purchases')) return false;
+  if (sectionOf(name).startsWith('library_purchases')) return false;
   const kind = kindOfTool(name, app);
   return covered === null || kind === null || covered.includes(kind);
 }
