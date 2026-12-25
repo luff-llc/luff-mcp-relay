@@ -28,10 +28,10 @@ const publicJWK = await crypto.subtle.exportKey('jwk', pair.publicKey);
 const goodKey = { kty: 'EC', crv: 'P-256', x: publicJWK.x, y: publicJWK.y, kid: 'k1', alg: 'ES256', use: 'sig' };
 const jsonReply = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
 
-/// A Gateway whose storage records any touch at all, so tests can prove the door never stores.
 /// Limits count per clock minute, so a test that fills one must not cross into the next.
 function holdClock(t) { const now = Date.now(); t.mock.method(Date, 'now', () => now); }
 
+/// A Gateway whose storage records any touch at all, so tests can prove the door never stores.
 function makeRig(extraEnv = {}, { door = true } = {}) {
   relay.resetDoorKeys();
   const touched = [];
