@@ -29,6 +29,9 @@ const goodKey = { kty: 'EC', crv: 'P-256', x: publicJWK.x, y: publicJWK.y, kid: 
 const jsonReply = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
 
 /// A Gateway whose storage records any touch at all, so tests can prove the door never stores.
+/// Limits count per clock minute, so a test that fills one must not cross into the next.
+function holdClock(t) { const now = Date.now(); t.mock.method(Date, 'now', () => now); }
+
 function makeRig(extraEnv = {}, { door = true } = {}) {
   relay.resetDoorKeys();
   const touched = [];
@@ -633,7 +636,8 @@ test('a declared length over 2 MB is a 413 before reading', async () => {
   assert.equal(rig.calls.upstream.length, 0);
 });
 
-test('the per-address limit answers 429 before any key fetch or upstream contact', async () => {
+test('the per-address limit answers 429 before any key fetch or upstream contact', async t => {
+  holdClock(t);
   const rig = makeRig();
   const headers = { 'cf-connecting-ip': '203.0.113.5' };
   for (let index = 0; index < 120; index++) assert.equal((await door(rig, { headers })).status, 401);
@@ -646,7 +650,8 @@ test('the per-address limit answers 429 before any key fetch or upstream contact
   assert.equal((await door(rig, { headers: { 'cf-connecting-ip': '203.0.113.6' } })).status, 401);
 });
 
-test('the per-caller limit answers 429 after the token verifies, whatever the address', async () => {
+test('the per-caller limit answers 429 after the token verifies, whatever the address', async t => {
+  holdClock(t);
   const rig = makeRig();
   const token = await goodToken(rig);
   for (let index = 0; index < 240; index++) {
