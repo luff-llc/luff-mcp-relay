@@ -78,7 +78,7 @@ function harness({ paywall = false, app = 'taupe' } = {}) {
       const pairing = JSON.parse(body);
       state.pairing = pairing;
       state.calls.push('pairing');
-      reply = { status: 200, body: JSON.stringify({ id: 'pair-1', code: '482-916', secret: 'pair-secret' }) };
+      reply = state.unreadable ? { status: 400, body: '{"reason":"invalidBody"}' } : { status: 200, body: JSON.stringify({ id: 'pair-1', code: '482-916', secret: 'pair-secret' }) };
     } else if (method === 'GET' && path === '/api/v1/pairings/pair-1') {
       assert.equal(headers['x-pairing-secret'], 'pair-secret');
       reply = { status: 200, body: JSON.stringify(state.approved
@@ -271,7 +271,7 @@ test('Taupe selector refuses a Marginalia-only library after spending its code; 
   const taupeClient = await register(h);
   const taupe = await selectedPairing(h, taupeClient.client_id, { code: taupeCode });
   assert.equal(taupe.selected.status, 400);
-  assert.match(taupe.selectedHTML, /That code is for another app/);
+  assert.match(taupe.selectedHTML, /isn’t connected through Taupe.*https:\/\/relay\.example\/mcp</);
   assert.doesNotMatch(taupe.selectedHTML, /Marginalia/i);
   assert.equal(h.codes.has(taupeCode), false, 'Taupe spends a code before refusing a Marginalia library');
   assert.equal(h.state.calls.includes('pairing'), false);
@@ -289,7 +289,7 @@ test('Taupe selector refuses a Marginalia-only library after spending its code; 
 
   assert.equal(selected.status, 400);
   const errorHTML = await selected.text();
-  assert.match(errorHTML, /That code is for another app/);
+  assert.match(errorHTML, /is for Taupe.*https:\/\/relay\.example\/taupe\/mcp</);
   assert.equal(marginaliaHarness.codes.has(marginaliaCode), false, 'Marginalia spends a code before refusing a Taupe library');
   assert.equal(marginaliaHarness.state.calls.includes('pairing'), false);
 });
@@ -544,7 +544,7 @@ test('an app gateway refuses another app’s library after spending its code, an
   await h.ready;
   const { selected, selectedHTML } = await sepiaAuthorization(h);
   assert.equal(selected.status, 400);
-  assert.match(selectedHTML, /That code is for another app/);
+  assert.match(selectedHTML, /is for Taupe.*https:\/\/relay\.example\/taupe\/mcp</);
   assert.equal(h.codes.has(taupeCode), false);
   assert.equal(h.state.calls.includes('pairing'), false);
 
@@ -559,6 +559,17 @@ test('an app gateway refuses another app’s library after spending its code, an
   const refused = await tawny.call('/oauth/authorize', { method: 'POST', headers: { origin, 'x-ligature-app': 'tawny', 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ request: nonce, connector: marginaliaCode }).toString() });
   assert.equal(refused.status, 400, 'the root gateway refuses a Tawny library');
+});
+
+test('a device that can’t read the sign-in is told apart from one with requests waiting', async () => {
+  const h = harness();
+  await h.ready;
+  h.state.unreadable = true;
+  const client = await register(h);
+  const { selected, selectedHTML } = await selectedPairing(h, client.client_id);
+  assert.equal(selected.status, 502);
+  assert.match(selectedHTML, /different versions.*Update Taupe/);
+  assert.doesNotMatch(selectedHTML, /waiting for approval/);
 });
 
 test('a library keeps the first app that named it', async () => {

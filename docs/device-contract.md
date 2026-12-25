@@ -31,13 +31,15 @@ upstream adapter bundled. The synthetic demo is not a production device server.
    asking the checker.
    `library.purchases` tools are never forwarded to chat apps.
    After every `ready` and every proof the relay says where the library stands:
-   `{"type":"entitlement","active":bool,"code":…,"by":"app"|"home"|null,"until":<ms>|null,"kinds":[…],"checker"?}`.
+   `{"type":"entitlement","active":bool,"code":…,"by":"app"|"home"|null,"until":<ms>|null,"kinds":[…],"signIn":1,"checker"?}`.
    `code` is stable: `covered`, `notCovered` (nothing pays), `otherKind` (paid for other kinds of
    data, listed in `kinds`, not this app's), `unchecked` (the checker can't be reached),
    `unnamed` (no `X-Colophon-Library`), `badProof` (a proof the relay couldn't read) or `free` (a
    development relay). `checker`, present while the library is not yet proven, is the origin a
    membership proof is signed for. A device that names no app (the `colophon` CLI) is charged
    like any other: it proves its library with a membership proof.
+   `signIn` is the version of the sign-in details below (`colophon/chat-sign-in/1`). A relay that
+   sends none is older and may send details the device can't read; say so instead of waiting for a sign-in to fail.
    A refused chat-app key may answer 401 with `{"error":{"code":"ended","ends":<ms>}}` or
    `{"error":{"code":"revoked"}}`; the relay tells the chat app which, with the date.
 4. Receive `{id, method, path, headers, body}` envelopes. `body` is base64 bytes.
@@ -74,6 +76,9 @@ Hash `name` and `clientId` as sent. The relay sends a name without control chara
 that show nothing or a space around it, at most 120 bytes, and a return address of plain ASCII
 without a backslash, user part, fragment or empty port, on https or the same computer.
 
+A device that can't read the details answers 400; the page then says that the device and the relay
+are on different versions.
+
 The device shows that code and, as prominently, the return address: someone who sends a person
 their own sign-in link gets a matching code too. The approved answer carries `state`,
 `token`, `scopes` and `digest`, the hash above as 64 lower-case hex digits; the relay refuses
@@ -102,7 +107,7 @@ Per-tunnel/device surfaces have different policy and still require device checks
 | `{"type":"push-token","token":"<hex>","environment":"production"\|"development","topic":"<bundle ID>"}` | nothing | `topic` is kept only when the operator lists it in `APNS_TOPICS`; otherwise `APNS_TOPIC` applies. |
 | `{"type":"push-test"}` | `{"type":"push-test","sent":true}` or `{"type":"push-test","reason":…}` | A silent push to this device only. |
 | `{"type":"usage"}` | `{"type":"usage",…,"wake":true\|false}` | `wake` says whether this device can be woken. |
-| `{"type":"entitlement","jws":"<proof> <proof>…"}` or `{"type":"entitlement","proofs":[…]}` (a `jws` proof is `tx` or `tx~renewal`; `renewalJWS` still works with one proof) | `{"type":"entitlement","active":bool,"code":…,"by":…,"until":…,"kinds":[…],"checker"?}` | `code` as in step 3. Google Play proofs go in `proofs`. |
+| `{"type":"entitlement","jws":"<proof> <proof>…"}` or `{"type":"entitlement","proofs":[…]}` (a `jws` proof is `tx` or `tx~renewal`; `renewalJWS` still works with one proof) | `{"type":"entitlement","active":bool,"code":…,"by":…,"until":…,"kinds":[…],"signIn":1,"checker"?}` | `code` as in step 3. Google Play proofs go in `proofs`. |
 
 Queued writes need durable device command-ID deduplication, including across
 restarts. Lost replies do not prove execution failed.

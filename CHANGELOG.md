@@ -2,6 +2,9 @@
 
 ## Unreleased developer preview
 
+- A code entered at the wrong address is answered with the address its library uses. When a device answers a sign-in with
+  400, the page says the device and the relay are on different versions. The `entitlement` frame carries `signIn: 1`, the
+  version of the sign-in details, so a device can tell an older relay, which sends none.
 - A library's own address (`/t/<id>/mcp`) follows the same paid rule as `/mcp`: an app's purchase opens the tools for its
   kind of data, and everything else needs a rented home. Before, any one paid kind opened every tool there. It takes one
   JSON-RPC message at a time and the five methods the other addresses take, and never passes a tool for the library's receipts.

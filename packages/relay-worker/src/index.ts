@@ -20,7 +20,7 @@
 //   calls to the device, and so reads them in transit.
 // While no device is online, the relay can wake an iPhone or iPad with a silent push.
 import { DurableObject } from 'cloudflare:workers';
-import { chatName, codeOf, isNonce, plainAddress, returnsTo, signInDigest } from './sign-in.js';
+import { chatName, codeOf, isNonce, plainAddress, returnsTo, SIGN_IN_VERSION, signInDigest } from './sign-in.js';
 import { addPageOf, type ChatStart, notReached, ownsTool, RELAY_TOOLS, saveLinks, shownTools, SIGNED_IN, startAnswer, startCapabilities, startOf, TAWNY_START } from './start.js';
 import { STOCKPEA_START } from './stockpea-start.js';
 
@@ -1061,7 +1061,7 @@ export class Tunnel extends DurableObject<Env> {
     try { checker = check && !proven && !serves(status) ? new URL(check).origin : undefined; } catch { checker = undefined; }
     try {
       socket.send(JSON.stringify({ type: 'entitlement', active: serves(status), code: status.code, by: status.by, until: status.until,
-        kinds: status.kinds, ...(checker ? { checker } : {}) }));
+        kinds: status.kinds, signIn: SIGN_IN_VERSION, ...(checker ? { checker } : {}) }));
     } catch { /* The device went away; it hears again on its next connect. */ }
   }
 
@@ -1342,6 +1342,11 @@ ${card}`, 200, 'same-origin');
         ? this.page(`Open ${app.brand}`, `<h1>Could not reach ${app.brand}</h1><p>Open ${app.brand} on your device, then ${retryLink}.</p>`, opened.status)
         : this.page('Device unavailable', `<h1>Could not reach your device</h1><p>Check that the device that holds your library is connected.</p><p>${retryLink}</p>`, opened.status);
     }
+    // A device answers 400 when it can't read the sign-in's details: it and this relay are on different versions.
+    if (opened?.status === 400) {
+      const it = app ? escapeHTML(app.brand) : 'the app or command line that holds your library';
+      return this.page('Update needed', `<h1>Your device couldn’t read this request</h1><p>Your device and this relay are on different versions, so nothing was connected. Update ${it}, then ${retryLink}. If it is already up to date, the relay needs the update: try again later.</p>`, 502);
+    }
     let pairing: { id: string; code?: unknown; nonce?: unknown; secret: string } | null = null;
     try { if (opened?.status === 200) pairing = JSON.parse(opened.body); } catch { /* Show an actionable device error below. */ }
     // The device adds a nonce and the page makes the code. One without a nonce made its own code, and that is shown. A
@@ -1497,7 +1502,7 @@ poll();
     // An app's library answers only on that app's gateway, and an app's gateway only for its libraries.
     const app = await this.env.TUNNELS.get(this.env.TUNNELS.idFromName(tunnelID)).appName();
     if (app !== (this.app?.key ?? null)) {
-      return this.page('Check your code', '<h1>That code is for another app.</h1><p>Go back and enter a code from the app you are connecting.</p>', 400);
+      return this.page('Use another address', otherAddressPage(app, this.app, this.origin(), this.env), 400);
     }
     return this.authorize(new URL(selected.url), tunnelID, true);
   }
@@ -2331,6 +2336,16 @@ const served = (app: AppGatewayConfig, env: unknown): boolean => !(app.awaitsChe
 export function servedApp(key: unknown, env: unknown): AppGatewayConfig | null {
   const app = appGateway(key);
   return app && served(app, env) ? app : null;
+}
+
+/// For a code or address entered on the wrong gateway: the address the library does answer at. The code is already spent.
+function otherAddressPage(key: string | null, here: AppGatewayConfig | null, origin: string, env: unknown): string {
+  const app = appGateway(key);
+  if (app && !served(app, env)) {
+    return `<h1>${escapeHTML(app.brand)} can’t connect here yet</h1><p>That code is for ${escapeHTML(app.brand)}. This relay doesn’t connect it to chat apps yet.</p>`;
+  }
+  const from = app ? `is for ${escapeHTML(app.brand)}` : `is for a library that isn’t connected through ${escapeHTML(here?.brand ?? 'this address')}`;
+  return `<h1>This library has another address</h1><p>That code ${from}. In your chat app, connect to <b>${escapeHTML(`${origin}${app ? `/${app.key}` : ''}/mcp`)}</b> instead, then enter a new code.</p>`;
 }
 
 export class TaupeGateway extends Gateway {
