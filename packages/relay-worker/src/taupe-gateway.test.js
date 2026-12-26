@@ -90,7 +90,7 @@ function harness({ paywall = false, app = 'taupe' } = {}) {
       if (state.page && message.method.startsWith('resources/')) reply = { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: message.id, ...state.page(message) }) };
       else if (state.hello && message.method === 'initialize') reply = { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: message.id, result: state.hello }) };
       else if (state.revoked) reply = { status: 401, body: JSON.stringify({ error: { code: 'unauthorized' } }) };
-      else if (message.method === 'tools/list' && state.listed) reply = { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: message.id, result: state.listed(message.params?.cursor) }) };
+      else if (message.method === 'tools/list' && state.listed) reply = { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: message.id, ...await state.listed(message.params?.cursor) }) };
       else if (message.method === 'tools/list' && state.tools) reply = { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { tools: state.tools } }) };
       else if (message.method === 'tools/call' && state.tool) {
         const answered = state.tool(message.params);
@@ -952,7 +952,7 @@ test('an app’s own tool is charged by the library section the device’s list 
     assert.deepEqual([await opens('links__send'), await opens('links__plain'), await reads(card)], [false, true, false]);
 
     // Only the next page of that list adds to it. Any other list replaces it.
-    const pages = { undefined: { tools: [tool('links__send', 'reading.saved', card)], nextCursor: '2' }, 2: { tools: [tool('notes2__send', 'notes', card)] } };
+    const pages = { undefined: { result: { tools: [tool('links__send', 'reading.saved', card)], nextCursor: '2' } }, 2: { result: { tools: [tool('notes2__send', 'notes', card)] } } };
     const inPages = h.state.listed = cursor => pages[cursor] ?? pages.undefined;
     await names();
     assert.equal(await reads(card), true);
@@ -965,7 +965,7 @@ test('an app’s own tool is charged by the library section the device’s list 
     const second = 'mca_synthetic_second';
     store.set(`access:${createHash('sha256').update(second).digest('base64url')}`, { grant: 'g2', expires: Date.now() + 60_000 });
     store.set('grant:g2', { ...store.get('grant:g1'), token: 'mrg_second_key' });
-    h.state.listed = () => ({ tools: [tool('links__send', 'notes', card)] });
+    h.state.listed = () => ({ result: { tools: [tool('links__send', 'notes', card)] } });
     await h.call(address, h.mcp(second, 'tools/list'));
     assert.equal(await reads(card), true);
     assert.equal(Boolean((await (await h.call(address, h.mcp(second, 'resources/read', { uri: card }))).json()).result), false);
@@ -975,15 +975,63 @@ test('an app’s own tool is charged by the library section the device’s list 
     reconnect();
     h.state.mcp.length = 0;
     assert.equal(await reads(card), false);
-    assert.deepEqual(h.state.mcp.map(call => [call.message.method, call.message.params?.cursor]), [['tools/list', undefined], ['initialize', undefined], ['tools/list', '2']]);
+    assert.deepEqual(h.state.mcp.map(call => [call.message.method, call.message.params?.cursor]), [['initialize', undefined], ['tools/list', undefined], ['tools/list', '2']]);
     // A rented home pays for every page, but Colophon too gives it nothing before a list.
     cover(h, ['*']);
     reconnect();
     h.state.mcp.length = 0;
     assert.equal(await reads(card), true);
-    assert.deepEqual(h.state.mcp.map(call => call.message.method), ['tools/list', 'initialize', 'tools/list', 'resources/read']);
-    cover(h, ['saved']);
-    h.state.listed = () => ({ tools: Array.from({ length: 501 }, (_, n) => tool(`links__t${n}`, 'reading.saved', card)) });
+    assert.deepEqual(h.state.mcp.map(call => call.message.method), ['initialize', 'tools/list', 'tools/list', 'resources/read']);
+
+    // A tool that the last list dropped is gone, whatever is paid for, and the chat app is told to list again. What is new
+    // to the chat app counts too: a page only a new tool names opens, and a price that changed is asked for.
+    const said = async (method, params) => (await ask(method, params)).error?.message ?? null;
+    const other = 'ui://links/new.html';
+    h.state.listed = () => ({ result: { tools: [tool('links__kept', 'reading.saved'), tool('links__fresh', 'reading.saved', other), tool('links__moved', 'notes')] } });
+    for (const paid of ['*', 'saved']) {
+      cover(h, [paid]);
+      reconnect();
+      h.state.mcp.length = 0;
+      assert.match(await said('tools/call', { name: 'links__send' }), /tools of this library have changed\. List the tools again/, paid);
+      assert.match(await said('resources/read', { uri: card }), /have changed/, paid);
+      assert.deepEqual(h.state.mcp.map(call => call.message.method), ['initialize', 'tools/list'], 'nothing else reached the device');
+      assert.deepEqual([await opens('links__kept'), await reads(other), await opens('links__moved')], [true, true, paid === '*']);
+    }
+    assert.match(await said('tools/call', { name: 'links__moved' }), /covers saved links\. .*rented home/);
+
+    // When any part of the relay's own list fails, nothing is passed on, and the next question starts from the beginning.
+    h.state.listed = cursor => cursor ? { error: { code: -32000, message: 'busy' }, result: { tools: null } } : pages.undefined;
+    reconnect();
+    h.state.mcp.length = 0;
+    for (const [method, params] of [['tools/call', { name: 'links__send' }], ['resources/read', { uri: card }]]) assert.match(await said(method, params), /couldn’t be listed/);
+    assert.deepEqual(h.state.mcp.map(call => call.message.params?.cursor ?? call.message.method), ['initialize', 'tools/list', '2', 'tools/list', '2']);
+
+    // While a list is unanswered no page or call goes on. The answer decides, and two lists count in the order they are answered.
+    const turn = async (...answers) => {
+      const release = [];
+      h.state.listed = () => new Promise(resolve => { const answer = answers.shift(); release.push(() => resolve({ result: { tools: answer } })); });
+      const settle = async done => { for (let n = 0; n < 200 && !done(); n++) await new Promise(resolve => setImmediate(resolve)); };
+      h.state.mcp.length = 0;
+      const lists = [];
+      for (const _ of [...answers]) { lists.push(ask('tools/list')); await settle(() => false); }
+      const page = reads(card), call = opens('links__send');
+      for (let n = 0; n < lists.length; n++) {
+        await settle(() => release.length > n);
+        await settle(() => false);
+        assert.deepEqual(h.state.mcp.map(sent => sent.message.method), Array(n + 1).fill('tools/list'), 'nothing overtakes the list');
+        release[n]();
+      }
+      return [await page, await call];
+    };
+    const saved = [tool('links__send', 'reading.saved', card)], notes = [tool('links__send', 'notes', card)];
+    h.state.listed = () => ({ result: { tools: saved } });
+    await names();
+    assert.deepEqual(await turn(notes), [false, false]);
+    assert.deepEqual(await turn(saved), [true, true]);
+    assert.deepEqual(await turn(saved, notes), [false, false]);
+    assert.deepEqual(await turn(notes, saved), [true, true]);
+
+    h.state.listed = () => ({ result: { tools: Array.from({ length: 1001 }, (_, n) => tool(`links__t${n}`, 'reading.saved', card)) } });
     await names();
     assert.equal(await reads(card), false, 'a list too long to go by');
     h.state.listed = null;

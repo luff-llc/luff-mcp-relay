@@ -90,9 +90,9 @@ function handleDeviceMessage(message) {
   } else if (method === 'POST' && path === '/mcp') {
     assert.equal(headers.authorization, `Bearer ${deviceToken}`);
     const rpc = JSON.parse(body);
-    if (!['resources/read', 'tools/list'].includes(rpc.method)) assert.deepEqual([rpc.method, rpc.params.name], ['tools/call', 'knowledge_search']);
-    // Before a page of a program the relay asks for the chat app's list of tools.
-    answer = rpc.method === 'tools/list' ? { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { tools: [] } }) }
+    if (!['resources/read', 'initialize'].includes(rpc.method)) assert.deepEqual([rpc.method, rpc.params.name], ['tools/call', 'knowledge_search']);
+    // Before a page that may be a program's the relay asks whether Colophon vouches for the program. This device doesn't.
+    answer = rpc.method === 'initialize' ? { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { capabilities: { tools: {} } } }) }
       : rpc.method === 'resources/read' ? { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { contents: [{ uri: rpc.params.uri, text: longestPage }] } }) }
       : revoked ? { status: 401, body: '{"error":{"code":"unauthorized"}}' }
       : { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: {

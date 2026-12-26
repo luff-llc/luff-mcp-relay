@@ -99,8 +99,8 @@ interface ConnectorSelection { url: string; expires: number }
 
 const MAX_BODY = 2_000_000;
 const MAX_PENDING = 32;
-/// A chat app's tool list: how many tools the relay goes by, and how many pages it asks for itself.
-const MAX_LISTED = 500, MAX_LIST_PAGES = 50;
+/// A chat app's tool list: how many tools (more than Colophon lets a program have) and pages the relay goes by.
+const MAX_LISTED = 1000, MAX_LIST_PAGES = 50;
 const TIMEOUT_MS = 30_000;
 const QUEUE_MAX = 200;
 const QUEUE_TTL_MS = 7 * 24 * 3600 * 1000;
@@ -1219,9 +1219,18 @@ export class Tunnel extends DurableObject<Env> {
     });
   }
 
-  /// A sealed call to the device, as the relay acting for a chat app or the hosted agent.
-  protected async sealedCall(method: string, path: string, headers: Record<string, string>, body: string, _tunnel?: string):
-    Promise<{ status: number; body: string } | null> {
+  /// A sealed call to the device, as the relay acting for a chat app or the hosted agent. What an app's program may be asked
+  /// depends on the chat app's last tool list, so its lists, calls and pages take turns: see `programCall`.
+  protected async sealedCall(method: string, path: string, headers: Record<string, string>, body: string, _tunnel?: string): Promise<DeviceReply | null> {
+    const message = path === '/mcp' ? readMessage(body) : null;
+    if (message?.method === 'tools/list') return this.inTurn(headers, () => this.sendSealed(method, path, headers, body));
+    const uri = message?.method === 'resources/read' ? message.params?.uri : undefined;
+    const name = message?.method === 'tools/call' ? message.params?.name : toolOfPage(uri);
+    if (!message || !mayBeProgram(name) || await this.appName()) return this.sendSealed(method, path, headers, body);
+    return this.inTurn(headers, sent => this.programCall(message.id, uri === undefined ? { name } : { page: uri }, headers, sent, body));
+  }
+
+  private async sendSealed(method: string, path: string, headers: Record<string, string>, body: string, sent?: () => void, only?: WebSocket): Promise<DeviceReply | null> {
     const status = await this.accessStatus();
     if (!serves(status)) {
       return { status: 402, body: JSON.stringify({ error: { code: 'tunnel_required', access: status.code,
@@ -1241,25 +1250,75 @@ export class Tunnel extends DurableObject<Env> {
         headers = { ...headers, 'x-marginalia-chat-proof': base64url(new Uint8Array(proof)) };
       }
     }
-    // A page of an app's program reaches the library only once this chat app has a list of tools on this connection.
-    const read = path === '/mcp' ? readMessage(body) : null;
-    const tool = read?.method === 'resources/read' ? toolOfPage(read.params?.uri) : null;
-    if (tool && kindOfTool(tool) === 'other') await this.listedTools(headers);
     const sealed = await sealRequest(fromBase64url(key), {
       method, path, ts: Date.now() / 1000, queued: false, headers, body: base64(encoder.encode(body)),
     });
-    const device = this.route();
-    const response = await this.forward(new Request('https://relay.internal/t/relay/sealed', { method: 'POST', body: sealed.body }),
-      new URL('https://relay.internal/sealed'), true);
-    if (response.status !== 200) return { status: response.status, body: await response.text() };
+    // What an answer says of tools counts for the connection it was asked on, so the call goes to that one or to none.
+    const device = only ?? this.route();
+    const asked = path === '/mcp' ? readMessage(body) : null;
+    let reply: DeviceReply | null = null;
     try {
-      const reply = await sealed.openReply(await response.text());
-      const asked = path === '/mcp' && reply.status === 200 ? readMessage(body) : null;
-      // The answer counts for the connection it was asked on, so only while that one still answers.
-      const answered = device === this.route() ? device : null;
-      if (asked?.method === 'initialize') this.hearMark(answered, reply.body);
-      return asked?.method === 'tools/list' ? { ...reply, body: await this.learnTools(answered, headers, reply.body, asked.params?.cursor) } : reply;
-    } catch { return null; }
+      const response = await this.forward(new Request('https://relay.internal/t/relay/sealed', { method: 'POST', body: sealed.body }),
+        new URL('https://relay.internal/sealed'), true, device ? { only: device, sent } : undefined);
+      reply = response.status === 200 ? await sealed.openReply(await response.text()) : { status: response.status, body: await response.text() };
+    } catch { /* No answer that can be read. */ }
+    if (reply?.status === 200 && asked?.method === 'initialize') this.hearMark(device, reply.body);
+    if (asked?.method !== 'tools/list') return reply;
+    if (reply?.status === 200) return { ...reply, body: await this.learnTools(device, headers, reply.body, asked.params?.cursor) };
+    this.forgetList(device, headers);
+    return reply;
+  }
+
+  /// One chat app's turns, by its key. A list holds its turn until the answer is learned, so lists are learned in the order the
+  /// device answers them, and nothing is passed on while one is out. A call or page holds it only until it is `sent`.
+  private turns = new Map<string, Promise<void>>();
+  private async inTurn<T>(headers: Record<string, string>, work: (sent: () => void) => Promise<T>): Promise<T> {
+    const chat = headers.authorization ?? '', before = this.turns.get(chat);
+    let done = () => {};
+    const turn = new Promise<void>(resolve => { done = resolve; });
+    this.turns.set(chat, turn);
+    void turn.then(() => { if (this.turns.get(chat) === turn) this.turns.delete(chat); });
+    await before;
+    try { return await work(done); } finally { done(); }
+  }
+
+  /// A tool or page that may be a program's (`links__send`): passed on when the chat app's last list has it and it is paid for.
+  /// Where Colophon doesn't vouch for the program, the name alone decides.
+  private async programCall(id: unknown, of: { name: unknown } | { page: unknown }, headers: Record<string, string>, sent: () => void, body: string): Promise<DeviceReply | null> {
+    const device = this.route();
+    if (!device) return this.sendSealed('POST', '/mcp', headers, body);
+    const refuse = (error: { code: number; message: string }) => ({ status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: id ?? null, error }) });
+    const listed = await this.currentList(device, headers);
+    if (listed && !Array.isArray(listed)) return listed.status === 200 ? refuse(NOT_LISTED) : listed;
+    if (listed && !listed.some(tool => isOf(tool, of))) return refuse(TOOLS_CHANGED);
+    const covered = (await this.coveredKinds())?.kinds ?? null;
+    if (covered && !covered.includes('other') && !(listed && saidOpens(listed, covered, of))) {
+      return refuse({ code: -32601, message: accessNeeded(null, { ...await this.accessStatus(), code: 'otherKind' }) });
+    }
+    return this.sendSealed('POST', '/mcp', headers, body, sent, device);
+  }
+
+  /// This chat app's last list, or null where Colophon doesn't vouch for sections. What isn't known, after the relay slept or
+  /// when the device connected again, the relay asks for with the chat app's own key: the mark, and every page of the list. It
+  /// can't tell a chat app that the list changed (it answers each message once), so it lists in its place. When any part fails
+  /// the answer is the failed one, and nothing is kept. Only in the chat app's turn.
+  private async currentList(device: WebSocket, headers: Record<string, string>): Promise<ListedTool[] | DeviceReply | null> {
+    if (!this.marked.has(device)) {
+      const reply = await this.askMark(device, headers);
+      if (!this.marked.has(device)) return reply ?? NO_ANSWER;
+    }
+    if (!this.marked.get(device)) return null;
+    const last = () => this.lists.get(device)?.get(headers.authorization ?? '');
+    for (let page = 0, cursor: string | null = null; !last() || cursor !== null; page++) {
+      const reply = await this.sendSealed('POST', '/mcp', headers, JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', ...(cursor === null ? {} : { params: { cursor } }) }), undefined, device);
+      cursor = last()?.next ?? null;
+      if (!last() || (cursor !== null && page === MAX_LIST_PAGES)) { this.forgetList(device, headers); return reply ?? NO_ANSWER; }
+    }
+    return [...last()!.tools.values()];
+  }
+  private askMark(device: WebSocket, headers: Record<string, string>): Promise<DeviceReply | null> {
+    return this.sendSealed('POST', '/mcp', headers, JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize',
+      params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'Ligature', version: '1' } } }), undefined, device);
   }
 
   /// Whether Colophon on each connected device vouches for the sections in its tool lists: its own `initialize` answer, which
@@ -1275,50 +1334,41 @@ export class Tunnel extends DurableObject<Env> {
   }
 
   /// The last tool list of each chat app (by its key), for as long as the device stays connected. Colophon keeps the same, and
-  /// holds a program to it, so both go by one list. `tools` is null for one that is too long to go by. Nothing is stored.
-  private lists = new WeakMap<WebSocket, Map<string, { tools: Map<string, ListedTool> | null; next: string | null }>>();
+  /// holds a program to it, so both go by one list. Nothing is stored.
+  private lists = new WeakMap<WebSocket, Map<string, { tools: Map<string, ListedTool>; next: string | null }>>();
+  /// After a list that failed the two may differ: the next question asks for a new one.
+  private forgetList(device: WebSocket | null, headers: Record<string, string>): void {
+    if (device) this.lists.get(device)?.delete(headers.authorization ?? '');
+  }
   /// Learns a tool list and gives it back without the sections that Colophon doesn't vouch for, so that nothing after this
   /// can go by one. The mark is asked for once a connection, and only when a list names a section that would count.
   private async learnTools(device: WebSocket | null, headers: Record<string, string>, body: string, cursor: unknown): Promise<string> {
-    let answer: { result?: { tools?: unknown; nextCursor?: unknown } } | null;
-    try { answer = JSON.parse(body); } catch { return body; }
-    if (!answer?.result) return body;
-    const tools = (Array.isArray(answer.result.tools) ? answer.result.tools : []).filter(tool => typeof tool?.name === 'string');
+    let answer: { error?: unknown; result?: { tools?: unknown; nextCursor?: unknown } } | null = null;
+    try { answer = JSON.parse(body); } catch { /* Not a list. */ }
+    // An error may come with an empty result beside it (Colophon adb24224): it's still no list.
+    if (!answer?.result || answer.error || !Array.isArray(answer.result.tools) || !device) { this.forgetList(device, headers); return body; }
+    const tools = answer.result.tools.filter(tool => typeof tool?.name === 'string');
     const claims = tools.filter(tool => sectionSaid(tool) !== null);
-    if (claims.length && device && !this.marked.has(device)) {
-      await this.sealedCall('POST', '/mcp', headers, JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize',
-        params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'Ligature', version: '1' } } }));
-    }
-    const mark = device ? this.marked.get(device) : undefined;
+    if (claims.length && !this.marked.has(device)) await this.askMark(device, headers);
+    const mark = this.marked.get(device);
     if (!mark) for (const tool of claims) delete tool._meta[SECTION];
-    if (device) {
-      const chats = this.lists.get(device) ?? new Map<string, { tools: Map<string, ListedTool> | null; next: string | null }>();
-      this.lists.set(device, chats);
-      const chat = headers.authorization ?? '', last = chats.get(chat);
-      // Only the next page of the last list adds to it; any other list begins anew.
-      const known = last?.next != null && cursor === last.next ? last.tools : new Map<string, ListedTool>();
-      for (const tool of tools) known?.set(tool.name, listedTool(tool));
-      const next = typeof answer.result.nextCursor === 'string' ? answer.result.nextCursor : null;
-      // Without an answer about the mark the list isn't kept: the next question asks for both again.
-      if (claims.length && mark === undefined) chats.delete(chat);
-      else chats.set(chat, { tools: known && known.size <= MAX_LISTED ? known : null, next });
-    }
+    const chats = this.lists.get(device) ?? new Map<string, { tools: Map<string, ListedTool>; next: string | null }>();
+    this.lists.set(device, chats);
+    const chat = headers.authorization ?? '', last = chats.get(chat);
+    // Only the next page of the last list adds to it; any other list begins anew.
+    const known = last?.next != null && cursor === last.next ? last.tools : new Map<string, ListedTool>();
+    for (const tool of tools) known.set(tool.name, listedTool(tool));
+    // Sections without an answer about the mark, or more tools than there can be: not a list to go by.
+    if ((claims.length && mark === undefined) || known.size > MAX_LISTED) chats.delete(chat);
+    else chats.set(chat, { tools: known, next: typeof answer.result.nextCursor === 'string' ? answer.result.nextCursor : null });
     return claims.length && !mark ? JSON.stringify(answer) : body;
   }
-  /// This chat app's last list on the device that answers now. Without one, after the relay slept or when the device
-  /// connected again, the relay asks for it with this chat app's own key, all of its pages. It can't tell a chat app that
-  /// the list may have changed (its answers are single JSON messages), so it does the listing in its place.
+  /// The tools a chat app's list of pages is narrowed by: none where the section in the address decides alone.
   async listedTools(headers: Record<string, string>): Promise<ListedTool[]> {
-    const last = () => { const device = this.route(); return device ? this.lists.get(device)?.get(headers.authorization ?? '') : undefined; };
-    if (!last()) {
-      let cursor: string | null = null, pages = 0;
-      do {
-        await this.sealedCall('POST', '/mcp', headers, JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', ...(cursor === null ? {} : { params: { cursor } }) }));
-        const next: string | null = last()?.next ?? null;
-        cursor = !last()?.tools || ++pages === MAX_LIST_PAGES ? null : next;
-      } while (cursor !== null);
-    }
-    return [...last()?.tools?.values() ?? []];
+    return this.inTurn(headers, async () => {
+      const device = this.route(), listed = device && await this.currentList(device, headers);
+      return Array.isArray(listed) ? listed : [];
+    });
   }
 
   protected async chatAvailable(_tunnel?: string): Promise<boolean> { return Boolean(this.route() || await this.wake()); }
@@ -1728,12 +1778,12 @@ poll();
     if (message.method === 'tools/call') {
       const name = message.params?.name;
       if (typeof name !== 'string' || !opensTool(name, app, null)) return refuse('This tool is not available through Ligature.');
-      if (!opensTool(name, app, covered) && !(await this.saidToOpen(name, null, headers, app?.key ?? null, covered))) return refuse(accessNeeded(null, { ...access, code: 'otherKind' }));
+      if (!opensTool(name, app, covered) && (app || !mayBeProgram(name))) return refuse(accessNeeded(null, { ...access, code: 'otherKind' }));
     }
     if (message.method === 'resources/read') {
       const tool = toolOfPage(message.params?.uri);
       if (!tool || !opensTool(tool, app, null)) return json(200, { jsonrpc: '2.0', id: message.id ?? null, error: NO_SUCH_PAGE });
-      if (!opensTool(tool, app, covered) && !(await this.saidToOpen(tool, message.params?.uri, headers, app?.key ?? null, covered))) return refuse(accessNeeded(null, { ...access, code: 'otherKind' }));
+      if (!opensTool(tool, app, covered) && (app || !mayBeProgram(tool))) return refuse(accessNeeded(null, { ...access, code: 'otherKind' }));
     }
     const pages = ['resources/list', 'resources/templates/list'].includes(message.method ?? '');
     if (message.method !== 'tools/list' && !pages) return null;
@@ -1742,21 +1792,13 @@ poll();
       try {
         const answer = JSON.parse(reply) as { error?: unknown; result?: PageList & { tools?: { name?: unknown }[] } };
         if (answer.error) return reply;
-        if (pages) { openPages(answer.result, (tool, page) => opensTool(tool, app, covered) || (kindOfTool(tool, app) === 'other' && saidOpens(listed, app, covered, { page }))); return JSON.stringify(answer); }
+        if (pages) { openPages(answer.result, (tool, page) => opensTool(tool, app, covered) || (kindOfTool(tool, app) === 'other' && saidOpens(listed, covered, { page }))); return JSON.stringify(answer); }
         if (!Array.isArray(answer.result?.tools)) return null;
         answer.result.tools = answer.result.tools.filter(tool => typeof tool?.name === 'string'
-          && (opensTool(tool.name, app, covered) || saidOpens([listedTool(tool)], app, covered, { name: tool.name })));
+          && (opensTool(tool.name, app, covered) || saidOpens([listedTool(tool)], covered, { name: tool.name })));
         return JSON.stringify(answer);
       } catch { return null; }
     };
-  }
-
-  /// Whether the section the device's list gives this tool, or the tools of this page, is paid for.
-  async saidToOpen(tool: string, page: unknown, headers: Record<string, string>, appKey: string | null, covered: string[] | null): Promise<boolean> {
-    const app = appGateway(appKey);
-    if (kindOfTool(tool, app) !== 'other') return false;
-    const of = typeof page === 'string' ? { page } : { name: tool };
-    return saidOpens(await this.listedTools(headers), app, covered, of);
   }
 
   private tag(socket: WebSocket): SocketTag | null {
@@ -1822,7 +1864,7 @@ poll();
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  async forward(request: Request, url: URL, internal = false): Promise<Response> {
+  async forward(request: Request, url: URL, internal = false, to?: { only: WebSocket; sent?: () => void }): Promise<Response> {
     if (!internal) {
       const address = request.headers.get('cf-connecting-ip') ?? 'unknown';
       if (this.limited('tunnel', TUNNEL_PER_MINUTE) || this.limited(address, ADDRESS_PER_MINUTE)) {
@@ -1867,7 +1909,10 @@ poll();
       }
       return error(503, 'device_offline', 'The device that holds your library is offline. Check that it’s awake and that your library is running.');
     }
-    return this.send(socket, { method: request.method, path, headers, body: base64(body) });
+    if (to && socket !== to.only) return error(503, 'device_changed', 'The device connected again. Try again.');
+    const reply = this.send(socket, { method: request.method, path, headers, body: base64(body) });
+    to?.sent?.();
+    return reply;
   }
 
   private send(socket: WebSocket, request: Omit<RelayRequestEnvelope, 'id'>, queued?: string): Promise<Response> {
@@ -2206,10 +2251,17 @@ const listedTool = (tool: Record<string, unknown>): ListedTool => {
 };
 /// Whether a library that pays for these kinds may use a tool or read a page by what this chat app's last list says of it.
 /// A page costs what the tools that name it there cost, all of them.
-const saidOpens = (listed: ListedTool[], app: AppGatewayConfig | null, covered: string[] | null, of: { name: string } | { page: unknown }): boolean => {
-  const tools = listed.filter(tool => 'name' in of ? tool.name === of.name : tool.page === of.page);
-  return tools.length > 0 && tools.every(tool => tool.section !== null && opensTool(`${tool.section}__tool`, app, covered));
+const saidOpens = (listed: ListedTool[], covered: string[] | null, of: { name: unknown } | { page: unknown }): boolean => {
+  const tools = listed.filter(tool => isOf(tool, of));
+  return tools.length > 0 && tools.every(tool => tool.section !== null && opensTool(`${tool.section}__tool`, null, covered));
 };
+const isOf = (tool: ListedTool, of: { name: unknown } | { page: unknown }): boolean => 'name' in of ? tool.name === of.name : tool.page === of.page;
+/// Whether a tool can belong to an app's own program: Colophon gives those no name in a section that has a price.
+const mayBeProgram = (name: unknown): name is string => typeof name === 'string' && COLOPHON_TOOL.test(name) && kindOfTool(name) === 'other';
+const TOOLS_CHANGED = { code: -32602, message: 'The tools of this library have changed. List the tools again, then go on with what the list has now.' };
+const NOT_LISTED = { code: -32603, message: 'The tools of this library couldn’t be listed, so nothing was passed on. Try again.' };
+interface DeviceReply { status: number; body: string }
+const NO_ANSWER: DeviceReply = { status: 200, body: '' };
 type PageList = { resources?: { uri?: unknown }[]; resourceTemplates?: { uriTemplate?: unknown }[] };
 /// A device's list of pages, down to the ones whose section `allowed` opens.
 function openPages(result: PageList | undefined, allowed: (tool: string, page: unknown) => boolean): void {
@@ -2383,7 +2435,7 @@ export class Gateway extends Tunnel {
       return { status: 403, body: JSON.stringify({ error: 'wrong_app', message: 'This library is for another app.' }) };
     }
     const start = this.start;
-    let opens = async (_tool: string, _page?: unknown): Promise<boolean> => false;
+    let opens = (_tool: string): boolean => false;
     let message: { jsonrpc?: string; id?: unknown; method?: string; params?: { name?: string; uri?: unknown; arguments?: unknown } } | undefined;
     const covered = path === '/mcp' ? (await device.coveredKinds())?.kinds ?? null : null;
     if (path === '/mcp') {
@@ -2391,17 +2443,17 @@ export class Gateway extends Tunnel {
       if (!message || Array.isArray(message) || message.jsonrpc !== '2.0' || typeof message.method !== 'string') {
         return { status: 400, body: JSON.stringify({ error: 'invalid_request' }) };
       }
-      // By its name, or by the section that the device's list says it works in.
-      opens = async (tool, page) => this.toolAllowed(tool, covered) || (this.toolAllowed(tool) && await device.saidToOpen(tool, page, headers, this.app?.key ?? null, covered));
+      // By its name. What may be a program's is decided in the library's own object, by the section its list says (`programCall`).
+      opens = (tool: string): boolean => this.toolAllowed(tool, covered) || (this.toolAllowed(tool) && !this.app && mayBeProgram(tool));
       const savesLinks = message.params?.name === SENDS_LINKS && ownsTool(start, SENDS_LINKS);
       if (!CHAT_METHODS.includes(message.method)
-        || (message.method === 'tools/call' && (typeof message.params?.name !== 'string' || !(await opens(savesLinks ? 'reading.saved__capture' : message.params.name))))) {
+        || (message.method === 'tools/call' && (typeof message.params?.name !== 'string' || !opens(savesLinks ? 'reading.saved__capture' : message.params.name)))) {
         return { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: message.id ?? null, error: { code: -32601, message: this.appBrand ? `This tool or method is not available through this ${this.appBrand} connector.` : 'This tool or method is not available through Ligature.' } }) };
       }
     }
     if (message?.method === 'resources/read') {
       const tool = toolOfPage(message.params?.uri);
-      if (!tool || !(await opens(tool, message.params?.uri))) return { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: message.id ?? null, error: NO_SUCH_PAGE }) };
+      if (!tool || !opens(tool)) return { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: message.id ?? null, error: NO_SUCH_PAGE }) };
     }
     if (message?.method === 'tools/call' && message.params?.name === SENDS_LINKS && ownsTool(start, SENDS_LINKS)) {
       return this.saveLinks(message.id, message.params?.arguments, device, headers);
@@ -2417,7 +2469,7 @@ export class Gateway extends Tunnel {
       const own = this.app && start?.card ? startAnswer(message ?? {}, this.app, start, false) as { result: PageList } : null;
       if (result.error) return own ? { status: 200, body: JSON.stringify(own) } : reply;
       const listed = covered && Array.isArray(result.result?.resources) && !this.toolsFixed ? await device.listedTools(headers) : [];
-      openPages(result.result, (tool, page) => this.toolAllowed(tool, covered) || (this.toolAllowed(tool) && kindOfTool(tool, this.app) === 'other' && saidOpens(listed, this.app, covered, { page })));
+      openPages(result.result, (tool, page) => this.toolAllowed(tool, covered) || (this.toolAllowed(tool) && kindOfTool(tool, this.app) === 'other' && saidOpens(listed, covered, { page })));
       if (own && Array.isArray(result.result?.resources)) result.result.resources.unshift(...own.result.resources ?? []);
       return { status: 200, body: JSON.stringify(result) };
     }
@@ -2427,7 +2479,7 @@ export class Gateway extends Tunnel {
       if (!result || typeof result !== 'object' || Array.isArray(result)) return null;
       if (Array.isArray(result.result?.tools)) {
         result.result.tools = result.result.tools.filter(tool => tool && typeof tool.name === 'string' && this.toolAllowed(tool.name)
-          && (this.toolAllowed(tool.name, covered) || saidOpens([listedTool(tool)], this.app, covered, { name: tool.name }))).map(tool => {
+          && (this.toolAllowed(tool.name, covered) || saidOpens([listedTool(tool)], covered, { name: tool.name }))).map(tool => {
           const known = Object.hasOwn(this.toolAnnotations, tool.name as string) ? this.toolAnnotations[tool.name as string] : null;
           return {
             ...tool, ...(known?.title ? { title: known.title } : {}),

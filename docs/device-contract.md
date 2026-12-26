@@ -126,12 +126,18 @@ chat app's own key, at most once a connection and only when a list names a secti
 
 **Which list counts.** The last `tools/list` of each chat app, for that chat app alone. Its next page, asked for with the
 `nextCursor` it was given, adds to it; a list with any other cursor or none replaces it. Colophon keeps the same list and holds a
-page to it, so what is charged and what can be reached agree. A list of more than 500 tools opens nothing by its sections.
+page to it, so what is charged and what can be reached agree. What
+the list doesn't name isn't passed on, whatever is paid for: the chat app is told that the tools have changed, and to list them again.
 
 **When the device connects again** the mark and the lists are forgotten on both sides, and until a chat app has listed its
 tools again a page gets nothing from the library. Ligature answers each message with one JSON answer and keeps no MCP
-session, so it can't send `notifications/tools/list_changed`. In its place it lists for the chat app, with that chat app's
-key and all pages, before it passes on the first page or charged tool that needs it. It does the same after it slept.
+session, so it can't send `notifications/tools/list_changed`. In its place it sends `initialize` and `tools/list`, with that
+chat app's key and every cursor to the end, before it passes on a call or page that may be a program's. It does the same after it slept. If
+any part fails, nothing is passed on. The new list alone decides: a price that changed is asked for, and a page that only a
+new tool names may be read.
+
+**One at a time.** While a list of a chat app is unanswered, no call or page of that chat app that may be a program's goes on,
+and no second list. So the list that was charged by is the one the device goes by when the page reaches it.
 
 An answer through the tunnel may be just under 16 MiB, which holds a page of 1 MiB however it is written. The relay sets no
 limit of its own; Cloudflare's for a received WebSocket message is 32 MiB. A chat app's request stays under 2 MB.

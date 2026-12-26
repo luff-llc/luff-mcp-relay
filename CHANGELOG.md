@@ -16,7 +16,8 @@
   `capabilities.experimental["colophon/section"]` in its own `initialize` answer; without that mark the name decides. Each chat
   app's own last tool list counts, as in Colophon: its next page adds to it, any other list replaces it. When the device
   connects again the mark and the lists are forgotten, and the relay lists the tools for a chat app before the first page or
-  charged tool that needs it. The relay stores none of this.
+  tool that may be a program's. A tool or page that the last list doesn't have isn't passed on: the chat app is told to list
+  again. Nor is anything passed on while a list is unanswered, or when the relay's own list fails. The relay stores none of this.
 - "Connect instead" on the card sends its message in the form MCP Apps asks for; before, a chat app could refuse it.
 - A device's own pages (MCP Apps) pass through: `resources/list`, `resources/templates/list` and `resources/read` with their
   errors, `_meta.ui` in `tools/list`, and `resources` and the `io.modelcontextprotocol/ui` extension in the `initialize`
