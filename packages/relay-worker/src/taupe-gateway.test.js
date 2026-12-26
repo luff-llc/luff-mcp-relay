@@ -90,6 +90,7 @@ function harness({ paywall = false, app = 'taupe' } = {}) {
       if (state.page && message.method.startsWith('resources/')) reply = { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: message.id, ...state.page(message) }) };
       else if (state.hello && message.method === 'initialize') reply = { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: message.id, result: state.hello }) };
       else if (state.revoked) reply = { status: 401, body: JSON.stringify({ error: { code: 'unauthorized' } }) };
+      else if (message.method === 'tools/list' && state.listed) reply = { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: message.id, result: state.listed(message.params?.cursor) }) };
       else if (message.method === 'tools/list' && state.tools) reply = { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { tools: state.tools } }) };
       else if (message.method === 'tools/call' && state.tool) {
         const answered = state.tool(message.params);
@@ -943,14 +944,49 @@ test('an app’s own tool is charged by the library section the device’s list 
     assert.deepEqual((await ask('resources/list')).result.resources.map(page => page.uri), [card], 'a page costs what every tool that names it costs');
     assert.deepEqual([await reads(card), await reads(shared), await reads(plain), await reads('ui://links/unnamed.html')], [true, false, false, false]);
 
-    // The first section stands while the device is connected; a chat app can't name one.
-    h.state.tools = [tool('links__send', 'notes'), tool('links__plain', 'reading.saved')];
-    await names();
-    assert.equal(await opens('links__plain'), false);
+    // A chat app's last list counts, and a chat app can't name a section itself.
     assert.equal(Boolean((await ask('tools/call', { name: 'links__plain', _meta: { 'colophon/section': 'reading.saved' } })).result), false);
-    // Another connection starts over.
+    h.state.tools = [tool('links__send', 'notes'), tool('links__plain', 'reading.saved')];
+    assert.equal(await opens('links__send'), true, 'a change nobody has listed');
+    await names();
+    assert.deepEqual([await opens('links__send'), await opens('links__plain'), await reads(card)], [false, true, false]);
+
+    // Only the next page of that list adds to it. Any other list replaces it.
+    const pages = { undefined: { tools: [tool('links__send', 'reading.saved', card)], nextCursor: '2' }, 2: { tools: [tool('notes2__send', 'notes', card)] } };
+    const inPages = h.state.listed = cursor => pages[cursor] ?? pages.undefined;
+    await names();
+    assert.equal(await reads(card), true);
+    await ask('tools/list', { cursor: '2' });
+    assert.equal(await reads(card), false, 'both pages name it, and notes aren’t paid for');
+    await ask('tools/list', { cursor: 'other' });
+    assert.equal(await reads(card), true);
+
+    // Another chat app's list says nothing about this one's.
+    const second = 'mca_synthetic_second';
+    store.set(`access:${createHash('sha256').update(second).digest('base64url')}`, { grant: 'g2', expires: Date.now() + 60_000 });
+    store.set('grant:g2', { ...store.get('grant:g1'), token: 'mrg_second_key' });
+    h.state.listed = () => ({ tools: [tool('links__send', 'notes', card)] });
+    await h.call(address, h.mcp(second, 'tools/list'));
+    assert.equal(await reads(card), true);
+    assert.equal(Boolean((await (await h.call(address, h.mcp(second, 'resources/read', { uri: card }))).json()).result), false);
+
+    // When the device connects again nothing is known, and the relay lists for the chat app before anything else: every page.
+    h.state.listed = inPages;
     reconnect();
-    assert.equal(await opens('links__send'), false, 'now it works in notes');
+    h.state.mcp.length = 0;
+    assert.equal(await reads(card), false);
+    assert.deepEqual(h.state.mcp.map(call => [call.message.method, call.message.params?.cursor]), [['tools/list', undefined], ['initialize', undefined], ['tools/list', '2']]);
+    // A rented home pays for every page, but Colophon too gives it nothing before a list.
+    cover(h, ['*']);
+    reconnect();
+    h.state.mcp.length = 0;
+    assert.equal(await reads(card), true);
+    assert.deepEqual(h.state.mcp.map(call => call.message.method), ['tools/list', 'initialize', 'tools/list', 'resources/read']);
+    cover(h, ['saved']);
+    h.state.listed = () => ({ tools: Array.from({ length: 501 }, (_, n) => tool(`links__t${n}`, 'reading.saved', card)) });
+    await names();
+    assert.equal(await reads(card), false, 'a list too long to go by');
+    h.state.listed = null;
 
     // The section counts only while Colophon vouches for it: an answer without the mark leaves the name.
     h.state.tools = listed;
@@ -973,7 +1009,7 @@ test('an app’s own tool is charged by the library section the device’s list 
     reconnect();
     assert.equal(await opens('links__send'), false, 'no answer about the mark');
     h.state.hello = vouching;
-    assert.equal(await opens('links__send'), true, 'nothing was learned from that list');
+    assert.equal(await opens('links__send'), true, 'that list wasn’t kept');
 
     cover(h, ['podcasts']);
     assert.equal(await opens('listening_podcasts__read'), true, 'a name with a price keeps it');

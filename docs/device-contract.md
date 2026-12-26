@@ -114,17 +114,24 @@ only; which chat may read which page is the device's to decide. The tools, cards
 
 An app's own tools can't carry a section of the library in their names (`links__send`). Such a tool may say in the device's
 `tools/list` which one it works in: `_meta["colophon/section"]: "reading.saved"`. At `/mcp` and at a library's own address a
-relay that charges then goes by that section in place of the one in the name, and by the same rule for a page: all tools
-that name it have to be paid for. The word is taken from the device's list only, never from a chat app, and the first one a
-tool gives stands while the device is connected. It is ignored for a tool whose name belongs to an app's kind already, and
-when it names `library`, `library.purchases` or a section no purchase covers; the tool then needs a rented home. It gives no
-access.
+relay that charges then goes by that section in place of the one in the name. A page costs what the tools that name it cost,
+all of them. The word is taken from the device's list only, never from a chat app. It is ignored for a tool whose name
+belongs to an app's kind already, and when it names `library`, `library.purchases` or a section no purchase covers; the tool
+then needs a rented home. It gives no access.
 
 The section counts only while Colophon vouches for it: `capabilities.experimental["colophon/section"]: {}` in the device's
-own `initialize` answer, which a program behind Colophon can't write. Without that mark the relay goes by the name alone and
-takes `colophon/section` off the tool list it passes on. It asks for the mark itself, with the chat app's own key, at most
-once a connection and only when a list names a section that would count. The mark and the sections are both forgotten when
-the device connects again.
+own `initialize` answer, which a program behind Colophon can't write (from its commit adb24224). Without that mark the relay
+goes by the name alone and takes `colophon/section` off the tool list it passes on. It asks for the mark itself, with the
+chat app's own key, at most once a connection and only when a list names a section that would count.
+
+**Which list counts.** The last `tools/list` of each chat app, for that chat app alone. Its next page, asked for with the
+`nextCursor` it was given, adds to it; a list with any other cursor or none replaces it. Colophon keeps the same list and holds a
+page to it, so what is charged and what can be reached agree. A list of more than 500 tools opens nothing by its sections.
+
+**When the device connects again** the mark and the lists are forgotten on both sides, and until a chat app has listed its
+tools again a page gets nothing from the library. Ligature answers each message with one JSON answer and keeps no MCP
+session, so it can't send `notifications/tools/list_changed`. In its place it lists for the chat app, with that chat app's
+key and all pages, before it passes on the first page or charged tool that needs it. It does the same after it slept.
 
 An answer through the tunnel may be just under 16 MiB, which holds a page of 1 MiB however it is written. The relay sets no
 limit of its own; Cloudflare's for a received WebSocket message is 32 MiB. A chat app's request stays under 2 MB.

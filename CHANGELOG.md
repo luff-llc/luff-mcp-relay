@@ -13,9 +13,10 @@
   page by the tools that name it, all of them. So a purchase for saved links opens `links__send` when it says `reading.saved`.
   It counts only for a tool whose name has no price of its own, and only for a section that has one; `library`, which every
   purchase opens, can't be named. It counts only while Colophon vouches for it, with
-  `capabilities.experimental["colophon/section"]` in its own `initialize` answer; without that mark the name decides. The
-  first section stands until the device connects again, which also drops the mark. The relay stores none of it, and asks the
-  device for its list and the mark once when it doesn't know them.
+  `capabilities.experimental["colophon/section"]` in its own `initialize` answer; without that mark the name decides. Each chat
+  app's own last tool list counts, as in Colophon: its next page adds to it, any other list replaces it. When the device
+  connects again the mark and the lists are forgotten, and the relay lists the tools for a chat app before the first page or
+  charged tool that needs it. The relay stores none of this.
 - "Connect instead" on the card sends its message in the form MCP Apps asks for; before, a chat app could refuse it.
 - A device's own pages (MCP Apps) pass through: `resources/list`, `resources/templates/list` and `resources/read` with their
   errors, `_meta.ui` in `tools/list`, and `resources` and the `io.modelcontextprotocol/ui` extension in the `initialize`
