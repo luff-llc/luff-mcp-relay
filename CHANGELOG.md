@@ -2,6 +2,8 @@
 
 ## Unreleased developer preview
 
+- Added `ligature-device`, a device-side adapter that serves a local stdio MCP server through the relay.
+- `marginalia-connect` gained a passthrough mode for devices that serve another MCP server's tools, and reports a device refusal as a JSON-RPC error.
 - A library covered only by a rented home can prove itself to the relay with a member-signed
   Colophon call (`membership: {headers, body}` in the `entitlement` frame, body `{library, tunnel}`).
   The relay checks the body names this tunnel and library and passes `{tunnel, headers, body}` to

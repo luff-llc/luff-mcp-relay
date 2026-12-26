@@ -3,7 +3,7 @@
 // end-to-end encrypted: the relay forwards sealed bytes it cannot read.
 //
 //   marginalia-connect pair CODE [--name "Claude Code"] [--scopes a,b] [--config FILE]   CODE from Marginalia → Agents
-//   marginalia-connect mcp [--config FILE]            stdio MCP server for Claude Code, Codex, OpenClaw…
+//   marginalia-connect mcp [--config FILE] [--passthrough]   stdio MCP server for Claude Code, Codex, OpenClaw…
 //   marginalia-connect proxy [--config FILE] [--port 18900] [--pass-auth]   plain HTTP on 127.0.0.1, sealed onward
 //   marginalia-connect respond [--config FILE] --run "claude -p" [--model NAME] [--once] [--interval 30]
 //   marginalia-connect call [--config FILE] METHOD PATH [JSON]
@@ -25,7 +25,7 @@ const help = `marginalia-connect — connect an agent to a Marginalia library
 
 Usage:
   marginalia-connect pair CODE|ADDRESS [--name NAME] [--scopes a,b] [--config FILE] [--relay URL]
-  marginalia-connect mcp [--config FILE]
+  marginalia-connect mcp [--config FILE] [--passthrough]
   marginalia-connect proxy [--config FILE] [--port 18900] [--pass-auth]
   marginalia-connect respond --run "claude -p" [--config FILE] [--model NAME] [--once] [--interval 30]
   marginalia-connect call [--config FILE] METHOD PATH [JSON]
@@ -33,7 +33,9 @@ Usage:
 
 Pairing codes appear in Marginalia → Agents. A full library address also works.
 Importing is a dry run unless --apply is given. For a self-hosted relay,
-pass --relay http://127.0.0.1:8787 when pairing with a code.
+pass --relay http://127.0.0.1:8787 when pairing with a code. --passthrough relays
+another MCP server's tools as they are (a device paired through ligature-device
+sets this for you).
 `;
 
 function parse(argv) {
@@ -43,7 +45,7 @@ function parse(argv) {
     const value = rest[index];
     if (value.startsWith('--')) {
       const name = value.slice(2);
-      if (['once', 'pass-auth', 'apply'].includes(name)) flags[name] = true;
+      if (['once', 'pass-auth', 'apply', 'passthrough'].includes(name)) flags[name] = true;
       else flags[name] = rest[++index];
     } else positional.push(value);
   }
@@ -87,7 +89,7 @@ async function main() {
       return;
     }
     case 'mcp': {
-      const client = new SealedClient(loadConfig(configPath));
+      const client = new SealedClient({ ...loadConfig(configPath), ...(flags.passthrough ? { passthrough: true } : {}) });
       const lines = createInterface({ input: process.stdin });
       for await (const line of lines) {
         if (!line.trim()) continue;
@@ -101,7 +103,9 @@ async function main() {
           if (reply && message.id !== undefined) process.stdout.write(JSON.stringify(reply) + '\n');
         } catch (error) {
           if (message.id === undefined) continue;
-          const text = error.code === 'device_offline'
+          const text = error.code === 'device_offline' && client.passthrough
+            ? 'The device serving these tools is not connected to the relay.'
+            : error.code === 'device_offline'
             ? 'The device holding the library is offline (asleep, or Marginalia is closed or in the background on iPhone/iPad). Reads need it online; writes are held by the relay until it reconnects.'
             : error.message;
           process.stdout.write(JSON.stringify(message.method === 'tools/call'

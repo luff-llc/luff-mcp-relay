@@ -6,6 +6,7 @@ export interface ConnectionConfig {
   scopes?: string[];
   name?: string;
   safetyCode?: string;
+  passthrough?: boolean;
 }
 
 export interface McpMessage {
@@ -40,11 +41,12 @@ export declare class RelayError extends Error {
 }
 
 export declare class SealedClient {
-  constructor(options: { address: string; token?: string | null; fetchImpl?: FetchImpl });
+  constructor(options: { address: string; token?: string | null; fetchImpl?: FetchImpl; passthrough?: boolean });
   address: string;
   target: { base: string; tunnel: string; devicePublicKey: Buffer };
   safetyCode: string;
   token: string | null;
+  passthrough: boolean;
   fetch: FetchImpl;
   call(method: string, path: string, options?: CallOptions): Promise<CallResult>;
   mcp(message: McpMessage): Promise<McpReply | null>;

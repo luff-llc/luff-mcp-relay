@@ -15,7 +15,8 @@ approving access, enforcing scopes and serving its tools.
 Marginalia. The device contract, consent copy and root tool catalog are currently
 Marginalia-specific. This is a reference deployment and integration starting point;
 a company must implement the device contract and its own consent and tool policy.
-It does not wrap an arbitrary existing MCP endpoint.
+`ligature-device` is a small reference device: it serves one local stdio MCP server
+to callers it has approved, over the sealed bridge or the per-library OAuth address.
 
 ## Start locally
 
@@ -41,15 +42,16 @@ Health and discovery work immediately; tool calls require a connected device.
 Local state lives under `.wrangler/`. Run `npm run demo` for a local synthetic
 device and OAuth client journey.
 
-## Two packages
+## Three packages
 
 | Package | Purpose | Runtime |
 | --- | --- | --- |
 | [`@luff-llc/ligature`](packages/relay-worker) | Worker handler, Tunnel, Gateway and Codes Durable Objects; deployment template | Cloudflare Workers |
 | [`marginalia-connect`](packages/marginalia-connect) | Sealed Node API and CLI: pairing, stdio MCP, loopback proxy | Node 22.13+ |
+| [`ligature-device`](packages/ligature-device) | Device-side adapter: serves a local stdio MCP server through the relay | Node 22.13+ |
 
-This repository prepares unpublished development versions: Worker `0.1.0-dev.0`
-and client `0.4.0-dev.0`. The existing `marginalia-connect@0.3.1` is a separate
+This repository prepares unpublished development versions: Worker `0.1.0-dev.0`,
+client `0.4.0-dev.0` and device adapter `0.1.0-dev.0`. The existing `marginalia-connect@0.3.1` is a separate
 release. **No new npm release has been published from this repository.**
 
 ```sh
