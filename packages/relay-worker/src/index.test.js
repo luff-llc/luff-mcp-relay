@@ -40,6 +40,9 @@ function socket() {
 const id = 'a'.repeat(32);
 const url = `https://relay.example/t/${id}/mcp`;
 
+/// Limits count per clock minute, so a test that fills one must not cross into the next.
+function holdClock(t) { const now = Date.now(); t.mock.method(Date, 'now', () => now); }
+
 test('device heartbeat is answered without waking the object', () => {
   const { heartbeat } = fixture();
   assert.equal(heartbeat.request, '{"type":"ping"}');
@@ -272,7 +275,8 @@ test('a sealed write waits for an offline library and is delivered once a device
   assert.equal([...store.keys()].filter(key => key.startsWith('queue:')).length, 0);
 });
 
-test('one caller cannot flood a library', async () => {
+test('one caller cannot flood a library', async t => {
+  holdClock(t);
   const phone = device('iOS', 1);
   const { tunnel } = library([phone]);
   phone.tunnel = tunnel;
@@ -893,7 +897,7 @@ test('root catalog curates device-authorized tools and annotates honest read/wri
   assert.equal(listed.result.tools[1].annotations.idempotentHint, false);
   assert.equal(listed.result.tools[2].annotations.readOnlyHint, true);
   const before = entry.state.mcp.length;
-  for (const method of ['tools/call', 'resources/list']) {
+  for (const method of ['tools/call', 'resources/subscribe']) {
     const response = await (await h.call('/mcp', mcpRequest(tokens.access_token, method, { name: 'delete_item' }))).json();
     assert.equal(response.error.code, -32601);
     assert.equal(response.error.message, 'This tool or method is not available through Ligature.');
@@ -1048,7 +1052,8 @@ test('a denied pairing issues no code; on-device revocation and expired access t
   assert.equal((await h.call('/mcp', mcpRequest(next.access_token, 'tools/list'))).status, 401);
 });
 
-test('root OAuth validates client metadata, bounds bodies and rate limits callers without exposing internal RPC', async () => {
+test('root OAuth validates client metadata, bounds bodies and rate limits callers without exposing internal RPC', async t => {
+  holdClock(t);
   const h = await universalFixture();
   for (const body of [null, { redirect_uris: 'https://chat.example' }, { redirect_uris: [123] }, { redirect_uris: ['https://chat.example/#fragment'] },
     { redirect_uris: [redirectUri], token_endpoint_auth_method: 'client_secret_basic' }, { redirect_uris: [redirectUri], grant_types: ['password'] },
@@ -1135,7 +1140,7 @@ test('universal initialization gives library guidance and drops unsupported capa
   } }) });
   const response = await (await h.call('/mcp', mcpRequest(tokens.access_token, 'initialize'))).json();
   assert.equal(response.result.protocolVersion, '2025-03-26');
-  assert.deepEqual(response.result.capabilities, { tools: {} });
+  assert.deepEqual(response.result.capabilities, { tools: {}, resources: {} }, 'pages pass, prompts don’t');
   assert.doesNotMatch(response.result.instructions, /Marginalia|pending_requests|notebook|text_version|Suggestions/);
   assert.deepEqual(response.result.serverInfo, { name: 'Marginalia', version: '1' });
   const firstInstructions = response.result.instructions.slice(0, 512);

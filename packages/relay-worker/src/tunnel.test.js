@@ -68,6 +68,10 @@ test('tool namespaces map to the kind of data a purchase covers', () => {
   assert.equal(relay.kindOfTool('reading.books__setPlan'), 'books');
   assert.equal(relay.kindOfTool('reading.projects__list'), 'books');
   assert.equal(relay.kindOfTool('reading.saved__list'), 'saved');
+  // The same sections, spelled for a chat app that refuses a dot.
+  assert.equal(relay.kindOfTool('reading_books__setPlan'), 'books');
+  assert.equal(relay.kindOfTool('reading_saved__agent_look'), 'saved');
+  assert.equal(relay.kindOfTool('reading_savedly__list'), 'other');
   assert.equal(relay.kindOfTool('notes__notes'), 'notes');
   assert.equal(relay.kindOfTool('kitchen__list'), 'kitchen');
   assert.equal(relay.kindOfTool('weather__now'), 'other');
@@ -91,7 +95,7 @@ test('the CLI’s tunnel names no app and is charged too: a membership proof ask
   assert.equal(await tunnel.paywalled(), true);
   const socket = sent();
   await tunnel.webSocketMessage(socket, JSON.stringify({ type: 'ready' }));
-  assert.deepEqual(socket.messages.at(-1), { type: 'entitlement', active: false, code: 'notCovered', by: null, until: null, kinds: [], checker: 'https://checker.example' });
+  assert.deepEqual(socket.messages.at(-1), { type: 'entitlement', active: false, code: 'notCovered', by: null, until: null, kinds: [], signIn: 1, checker: 'https://checker.example' });
   await tunnel.webSocketMessage(socket, JSON.stringify({ type: 'entitlement', jws: 'proof-for-lib-1' }));
   assert.equal(calls.find(call => call.body.proofs).body.kind, '*');
   assert.equal(socket.messages.at(-1).code, 'covered', 'one covered kind serves the CLI');
@@ -120,7 +124,7 @@ test('a library ID alone opens nothing: the checker is asked only after this tun
   assert.deepEqual((await tunnel.coveredKinds()).kinds, [], 'a proof for another library proves nothing');
 
   await tunnel.webSocketMessage(socket, JSON.stringify({ type: 'entitlement', jws: 'proof-for-lib-1~renewal-1' }));
-  assert.deepEqual(socket.messages.at(-1), { type: 'entitlement', active: true, code: 'covered', by: 'app', until: now + 86_400_000, kinds: ['books'] });
+  assert.deepEqual(socket.messages.at(-1), { type: 'entitlement', active: true, code: 'covered', by: 'app', until: now + 86_400_000, kinds: ['books'], signIn: 1 });
   const sentProofs = calls.filter(call => call.body.proofs).at(-1);
   assert.equal(sentProofs.headers.authorization, 'Bearer synthetic-check-token');
   assert.deepEqual(sentProofs.body, { library: 'lib-1', kind: 'books', proofs: [{ store: 'appstore', signedTransaction: 'proof-for-lib-1', signedRenewal: 'renewal-1' }] });

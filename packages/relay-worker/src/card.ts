@@ -32,6 +32,9 @@ input[type=checkbox]{width:20px;height:20px;margin:0;accent-color:var(--accent);
 .actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
 .actions button{min-height:44px;padding:0 18px;border-radius:999px;font:600 15px var(--sans);cursor:pointer;border:1px solid var(--rule);background:transparent;color:var(--ink)}
 .actions .main{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.add{display:flex;gap:8px;margin-top:8px}
+.add input{flex:1;min-width:0;min-height:44px;padding:0 12px;border:1px solid var(--rule);border-radius:10px;background:var(--surface);color:var(--ink);font:16px var(--sans)}
+.add button{min-height:44px;padding:0 16px;border:1px solid var(--rule);border-radius:999px;background:transparent;color:var(--ink);font:600 15px var(--sans);cursor:pointer}
 button:disabled{opacity:.55;cursor:default}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:8px}
 .note{color:var(--muted);font-size:13px;margin:12px 0 0}
@@ -48,7 +51,7 @@ article p{margin:0 0 18px;overflow-wrap:anywhere;white-space:pre-wrap}
 const SCRIPT = String.raw`
 'use strict';
 const card = document.getElementById('card');
-const INLINE_ROWS = 5;
+const INLINE_ROWS = 5, MAX_LINKS = 20;
 let host = {}, mode = 'inline', shelf = null, asked = {};
 
 // The chat app, over postMessage (JSON-RPC, MCP Apps 2026-01-26).
@@ -94,7 +97,7 @@ async function expand() {
   try { const got = await request('ui/request-display-mode', { mode: 'fullscreen' }); if (got.mode) setHost({ displayMode: got.mode }); } catch (e) { /* It stays a card. */ }
 }
 const callTool = async (name, args) => valueOf(await request('tools/call', { name, arguments: args }));
-const say = text => request('ui/message', { role: 'user', content: { type: 'text', text } });
+const say = text => request('ui/message', { role: 'user', content: [{ type: 'text', text }] }).catch(() => ({ isError: true }));
 
 // What a tool answered: its structured value, or the same value from its text.
 function valueOf(result) {
@@ -126,91 +129,117 @@ const openLink = url => request('ui/open-link', { url }).catch(() => {});
 const addressWith = (page, picked) => page + '#links=' + encodeURIComponent(picked.map(link => link.url).join('\n'));
 const busy = title => { draw(head(title, 'Tawny'), el('div', { class: 'wait' }), el('div', { class: 'wait' }), el('div', { class: 'wait' })); card.setAttribute('aria-busy', 'true'); };
 
-function trouble(detail, again) {
-  draw(head('Tawny can’t show this'), el('p', { class: 'say', role: 'status' }, detail || 'No answer came back from your library.'),
-    again ? actions(button('Try again', again, true)) : null);
+function trouble(detail, again, row) {
+  const original = row && /^https?:/.test(row.url) ? button('Open the original', () => openLink(row.url)) : null;
+  draw(row && backToShelf(), head('Tawny can’t show this'), el('p', { class: 'say', role: 'status' }, detail || 'No answer came back from your library.'),
+    again ? actions(button('Try again', again, true), original) : null);
 }
+const backToShelf = () => shelf ? el('button', { type: 'button', class: 'back', onclick: drawShelf }, '‹ Your saved articles') : null;
 
 function show(value) {
   if (!value.ok) return trouble(value.detail || value.message);
   if (value.tool === 'links_to_save') return drawLinks(value);
-  if (value.tool === 'save_links') return drawSaved(value);
-  const read = value.result && value.result.value && value.result.value.value;
-  if (value.tool === 'reading.saved__items' && read) {
+  if (value.tool === 'send_links') return drawSent(value);
+  const read = value.result && value.result.value && value.result.value.value, tool = String(value.tool).replaceAll('.', '_');
+  if (tool === 'reading_saved__items' && read) {
     shelf = { rows: read.rows || [], next: read.next, total: read.total, query: asked.query };
     return drawShelf();
   }
-  if (value.tool === 'reading.saved__text' && read) return drawArticle(read, asked.item);
+  if (tool === 'reading_saved__text' && read) return drawArticle(read, asked.item);
   trouble('This card doesn’t know how to show that answer.');
 }
 
-// Links from the conversation, before anything is saved.
+// Links from the conversation, before anything is saved. The list is only on this card: the relay keeps none, so the chat
+// is told what it holds (ui/update-model-context) and shows a changed list by opening a new card with the whole of it.
 function drawLinks(value) {
-  const chosen = new Set(value.links.map((link, index) => index));
-  // Without a connected library the list goes to Tawny on the person's own device, where they save it.
-  const sends = !value.connected && value.addPage;
-  const main = button('', sends ? send : save, true);
-  const connect = sends ? button('Connect instead', save) : null;
+  const list = value.links.slice(), chosen = new Set(list);
+  // Without a connected library the list goes to Tawny on the person's own device. Either way they save it there.
+  const opens = !value.connected && value.addPage;
+  const main = button('', opens ? open : send, true);
+  const connect = opens ? button('Connect instead', send) : null;
+  const note = el('p', { class: 'note', role: 'status' }, value.connected
+    ? 'Sending leaves these links as suggestions. You save them in Tawny.'
+    : opens ? 'Tawny opens with this list, and you save it there, on your own device. We don’t keep the list.'
+    : 'Sending asks you to connect a library first, and shows what this chat will be able to see.');
+  const title = head('', 'Tawny'), rows = el('ul', {});
+  const pickedLinks = () => list.filter(link => chosen.has(link)).map(link => ({ url: link.url, title: link.title }));
   const label = () => {
-    const all = chosen.size === value.links.length;
-    main.textContent = (sends ? 'Send' : 'Save') + (!all ? ' ' + chosen.size : chosen.size === 1 ? '' : ' all ' + chosen.size) + (sends ? ' to Tawny' : ' in Tawny');
+    title.firstChild.textContent = list.length === 1 ? 'Send this link to Tawny?' : 'Send these ' + links(list.length) + ' to Tawny?';
+    main.textContent = 'Send' + (chosen.size !== list.length ? ' ' + chosen.size : chosen.size === 1 ? '' : ' all ' + chosen.size) + ' to Tawny';
     main.disabled = !chosen.size; if (connect) connect.disabled = !chosen.size;
   };
-  const note = el('p', { class: 'note', role: 'status' }, value.connected
-    ? 'Saving sends these addresses and titles to your library.'
-    : sends ? 'Tawny opens with this list, and you save it there, on your own device. We don’t keep the list.'
-    : 'Saving asks you to connect a library first, and shows what this chat will be able to see.');
-  const boxes = [];
-  const rows = value.links.map((link, index) => {
-    const box = el('input', { type: 'checkbox', onchange: () => { box.checked ? chosen.add(index) : chosen.delete(index); label(); } });
-    box.checked = true; boxes.push(box);
-    return el('li', {}, el('label', { class: 'row' }, box, what(link.title, link.site)));
-  });
-  const lock = on => { boxes.forEach(box => { box.disabled = on; }); main.disabled = on; if (connect) connect.disabled = on; };
-  const pickedLinks = () => value.links.filter((link, index) => chosen.has(index)).map(link => ({ url: link.url, title: link.title }));
+  const changed = () => {
+    label();
+    request('ui/update-model-context', { content: [{ type: 'text', text: 'Tawny’s card now has these links ticked. Nothing is sent or saved yet.\n'
+      + pickedLinks().map(link => link.title + ' ' + link.url).join('\n') }] }).catch(() => {});
+  };
+  const row = link => {
+    const box = el('input', { type: 'checkbox', onchange: () => { box.checked ? chosen.add(link) : chosen.delete(link); changed(); } });
+    box.checked = true;
+    rows.append(el('li', {}, el('label', { class: 'row' }, box, what(link.title, link.site))));
+  };
+  list.forEach(row);
+
+  // Not a form: a chat app's frame may not allow one to be sent.
+  const address = el('input', { type: 'text', inputmode: 'url', autocapitalize: 'off', autocomplete: 'off', onkeydown: event => { if (event.key === 'Enter') add(); }, 'aria-label': 'Web address', placeholder: 'Add a link', maxlength: 8192 });
+  const adds = el('div', { class: 'add' }, address, button('Add', () => add()));
+  function add() {
+    const typed = address.value.trim();
+    if (!typed) return;
+    let url; try { url = new URL(/^[a-z][a-z0-9+.-]*:/i.test(typed) ? typed : 'https://' + typed); } catch (e) { url = null; }
+    if (!url || !/^https?:$/.test(url.protocol) || url.username || url.password || !url.hostname.includes('.')) { note.textContent = 'That isn’t a web address.'; return; }
+    if (list.some(link => link.url === url.href)) { note.textContent = 'That link is already on the list.'; return; }
+    if (list.length >= MAX_LINKS) { note.textContent = 'This list takes ' + MAX_LINKS + ' links. Send these first.'; return; }
+    const site = siteOf(url.href), link = { url: url.href, title: site + (url.pathname === '/' ? '' : url.pathname), site };
+    list.push(link); chosen.add(link); row(link); address.value = '';
+    note.textContent = 'Added. This chat can see the links you add.'; changed();
+  }
+
+  const lock = on => { card.querySelectorAll('input,button').forEach(part => { part.disabled = on; }); };
   // Whether they were saved is only known in Tawny, so the card never says they were.
-  async function send() {
+  async function open() {
     try {
       const opened = await request('ui/open-link', { url: addressWith(value.addPage, pickedLinks()) });
       if (opened.isError) throw new Error();
       note.textContent = 'Finish in the page that opened. If none did, press Send again.';
     } catch (e) { note.textContent = 'This chat app didn’t open the page. Ask in the chat for the address that opens this list in Tawny.'; }
   }
-  async function save() {
+  async function send() {
     const picked = pickedLinks();
-    lock(true); const pressed = sends ? connect : main; pressed.textContent = 'Saving…';
+    lock(true); const pressed = opens ? connect : main; pressed.textContent = 'Sending…';
     try {
       // Only the chat app can start a sign-in, and it does so for a call made in the conversation.
       if (!value.connected) {
-        await say('Save ' + (picked.length === value.links.length ? 'these' : 'only these') + ' links in Tawny:\n' + picked.map(link => link.title + ' ' + link.url).join('\n'));
+        const asked = await say('Send ' + (picked.length === list.length ? 'these' : 'only these') + ' links to Tawny:\n' + picked.map(link => link.title + ' ' + link.url).join('\n'));
+        if (asked.isError) throw new Error('This chat app didn’t pass that on. Ask in the chat to send these links to Tawny.');
         pressed.textContent = 'Asked in the chat';
-        note.textContent = 'Continue in the conversation: connect Tawny there, and the links are saved right after.';
+        note.textContent = 'Continue in the conversation: connect Tawny there, and the links are sent right after.';
         return;
       }
-      const saved = await callTool('save_links', { links: picked });
-      if (!saved.ok) throw new Error(saved.detail || '');
-      drawSaved(saved);
+      const sent = await callTool('send_links', { links: picked }).catch(() => ({ ok: false }));
+      if (!sent.ok) throw new Error(sent.detail || '');
+      drawSent(sent);
     } catch (error) {
       lock(false); label(); if (connect) connect.textContent = 'Connect instead';
-      note.textContent = error.message || 'No answer came back. Check Tawny before you save again.';
+      note.textContent = error.message || 'No answer came back. Look in Tawny before you send again.';
     }
   }
   label();
-  draw(head(value.links.length === 1 ? 'Save this link?' : 'Save these ' + links(value.links.length) + '?', 'Tawny'),
-    el('p', { class: 'say' }, 'Nothing is saved yet.' + (value.left ? ' ' + value.left + ' more didn’t fit in this list.' : '')),
-    el('ul', {}, ...rows), actions(main, connect), note);
+  draw(title, el('p', { class: 'say' }, 'Nothing is saved yet.' + (value.left ? ' ' + value.left + ' more didn’t fit in this list.' : '')),
+    rows, adds, actions(main, connect), note);
 }
 const what = (title, site) => el('span', { class: 'what' }, el('span', { class: 'title', dir: 'auto' }, title || site || 'Untitled'), site ? el('span', { class: 'site' }, site) : null);
 
-const STATES = { saved: 'Saved', already: 'Already in Tawny', waiting: 'Waiting for your OK', notAllowed: 'Not allowed yet', failed: 'Didn’t save', uncertain: 'No answer' };
-function drawSaved(value) {
+// What the library did with each link. A sent list is closed: a new one is a new card.
+const STATES = { saved: 'Saved', already: 'Already in Tawny', waiting: 'Suggested', notAllowed: 'Not allowed yet', failed: 'Not sent', uncertain: 'No answer' };
+function drawSent(value) {
   const has = state => value.links.filter(link => link.state === state).length;
   const saved = has('saved'), wait = has('waiting'), already = has('already'), rest = value.links.length - saved - wait - already;
-  const title = rest === value.links.length ? 'Nothing was saved' : wait ? (wait === 1 ? '1 link waits for your OK' : wait + ' links wait for your OK') : saved ? 'Saved ' + links(saved) : 'Already in Tawny';
-  const next = wait ? 'Open Tawny and accept them in Settings › Library › Access.'
+  const title = rest === value.links.length ? 'Nothing was sent' : wait ? (wait === 1 ? '1 link waits in Tawny' : wait + ' links wait in Tawny') : saved ? 'Saved ' + links(saved) : 'Already in Tawny';
+  const next = wait ? 'Not saved yet. To save ' + (wait === 1 ? 'it' : 'them') + ', open Tawny and accept ' + (wait === 1 ? 'it' : 'them') + ' in Settings › Library › Access.'
     : has('notAllowed') ? 'This chat can read your library but not suggest changes. Allow suggestions in Tawny: Settings › Library › Access.'
-    : has('uncertain') ? 'Look in Tawny before you save the ones with no answer again.'
-    : has('failed') ? 'Nothing was changed for the links that didn’t save.' : 'They are in Unread on every device that has your library.';
+    : has('uncertain') ? 'Look in Tawny before you send the ones with no answer again.'
+    : has('failed') ? 'Nothing was changed for the links that weren’t sent.' : 'They are in Unread on every device that has your library.';
   draw(head(title, 'Tawny'), el('p', { class: 'say', role: 'status' }, next),
     el('ul', {}, ...value.links.map(link => el('li', {}, el('div', { class: 'row' }, what(link.title, link.site),
       el('span', { class: 'state ' + link.state }, STATES[link.state] || link.state))))),
@@ -221,7 +250,7 @@ async function openShelf() {
   busy('Opening your list');
   try {
     const args = { limit: 20, query: { shelf: 'unread' } };
-    const value = await callTool('reading.saved__items', args);
+    const value = await callTool('reading_saved__items', args);
     asked = args; show(value);
   } catch (e) { trouble('No answer came back from your library.', openShelf); }
 }
@@ -242,7 +271,7 @@ function drawShelf() {
 async function moreRows(event) {
   event.target.disabled = true;
   try {
-    const value = await callTool('reading.saved__items', Object.assign({ limit: 20, cursor: shelf.next }, shelf.query ? { query: shelf.query } : {}));
+    const value = await callTool('reading_saved__items', Object.assign({ limit: 20, cursor: shelf.next }, shelf.query ? { query: shelf.query } : {}));
     if (!value.ok) throw new Error();
     const page = value.result.value.value;
     shelf.rows = shelf.rows.concat(page.rows); shelf.next = page.next; drawShelf();
@@ -253,13 +282,13 @@ async function openArticle(row) {
   const from = shelf; busy(row.title || 'Opening');
   shelf = null; await expand(); shelf = from;
   try {
-    const value = await callTool('reading.saved__text', { item: row.id, limit: 60 });
-    if (!value.ok) return trouble(value.detail, () => openArticle(row));
+    const value = await callTool('reading_saved__text', { item: row.id, limit: 60 });
+    if (!value.ok) return trouble(value.detail, () => openArticle(row), row);
     drawArticle(value.result.value.value, row.id, row);
-  } catch (e) { trouble('No answer came back from your library.', () => openArticle(row)); }
+  } catch (e) { trouble('No answer came back from your library.', () => openArticle(row), row); }
 }
 function drawArticle(article, item, row) {
-  const back = shelf ? el('button', { type: 'button', class: 'back', onclick: drawShelf }, '‹ Your saved articles') : null;
+  const back = backToShelf();
   const address = article.address || (row && row.url);
   const original = address && /^https?:/.test(address) ? button('Open the original', () => openLink(address)) : null;
   if (!article.passages) return draw(back, head((row && row.title) || 'No saved text yet', 'Tawny'),
@@ -275,7 +304,7 @@ function drawArticle(article, item, row) {
     : next && button('Keep reading', async event => {
       event.target.disabled = true;
       try {
-        const value = await callTool('reading.saved__text', { item, limit: 60, cursor: next });
+        const value = await callTool('reading_saved__text', { item, limit: 60, cursor: next });
         if (!value.ok) throw new Error();
         const page = value.result.value.value; add(page.passages); next = page.next;
         event.target.disabled = false; if (!next) event.target.remove();

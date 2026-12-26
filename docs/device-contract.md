@@ -31,13 +31,15 @@ upstream adapter bundled. The synthetic demo is not a production device server.
    asking the checker.
    `library.purchases` tools are never forwarded to chat apps.
    After every `ready` and every proof the relay says where the library stands:
-   `{"type":"entitlement","active":bool,"code":…,"by":"app"|"home"|null,"until":<ms>|null,"kinds":[…],"checker"?}`.
+   `{"type":"entitlement","active":bool,"code":…,"by":"app"|"home"|null,"until":<ms>|null,"kinds":[…],"signIn":1,"checker"?}`.
    `code` is stable: `covered`, `notCovered` (nothing pays), `otherKind` (paid for other kinds of
    data, listed in `kinds`, not this app's), `unchecked` (the checker can't be reached),
    `unnamed` (no `X-Colophon-Library`), `badProof` (a proof the relay couldn't read) or `free` (a
    development relay). `checker`, present while the library is not yet proven, is the origin a
    membership proof is signed for. A device that names no app (the `colophon` CLI) is charged
    like any other: it proves its library with a membership proof.
+   `signIn` is the version of the sign-in details below (`colophon/chat-sign-in/1`). A relay that
+   sends none is older and may send details the device can't read; say so instead of waiting for a sign-in to fail.
    A refused chat-app key may answer 401 with `{"error":{"code":"ended","ends":<ms>}}` or
    `{"error":{"code":"revoked"}}`; the relay tells the chat app which, with the date.
 4. Receive `{id, method, path, headers, body}` envelopes. `body` is base64 bytes.
@@ -74,6 +76,9 @@ Hash `name` and `clientId` as sent. The relay sends a name without control chara
 that show nothing or a space around it, at most 120 bytes, and a return address of plain ASCII
 without a backslash, user part, fragment or empty port, on https or the same computer.
 
+A device that can't read the details answers 400; the page then says that the device and the relay
+are on different versions.
+
 The device shows that code and, as prominently, the return address: someone who sends a person
 their own sign-in link gets a matching code too. The approved answer carries `state`,
 `token`, `scopes` and `digest`, the hash above as 64 lower-case hex digits; the relay refuses
@@ -90,10 +95,34 @@ implementing compatibility.
 
 Root MCP permits `search_library`, `knowledge_search`, `knowledge_open`, `get_item`,
 `add_note`, `add_insight`, `suggest_notes`, `get_suggestion`, plus
-initialize/ping/initialized/list/call. `collect_link` is excluded until the device
+initialize/ping/initialized/list/call and a device's pages (below). `collect_link` is excluded until the device
 enforces URL-fetch SSRF protection. A different product must review this allowlist,
 annotations, scopes, initialization instructions and consent pages together.
 Per-tunnel/device surfaces have different policy and still require device checks.
+
+## Pages
+
+A device may bring pages that a chat app shows (MCP Apps). The relay passes on `resources/list`,
+`resources/templates/list` and `resources/read` with their errors, and in the `initialize` answer `resources` and
+`extensions["io.modelcontextprotocol/ui"]`. The address is `ui://<section>/<name>`, at most 200 characters. A page is
+allowed and charged like a tool of that section (`<section>__page`): a list leaves out the others, and reading one is
+answered with `-32002`, or at a library's own address with what the library has to pay for. The relay sees the address
+only; which chat may read which page is the device's to decide. The tools, cards and limits themselves are Colophon's
+(`docs/agent-access.md` and `crates/colophon-agent/cards.json` there), and the relay keeps no list of its own.
+
+### A tool that names its section
+
+An app's own tools can't carry a section of the library in their names (`links__send`). Such a tool may say in the device's
+`tools/list` which one it works in: `_meta["colophon/section"]: "reading.saved"`. At `/mcp` and at a library's own address a
+relay that charges then goes by that section in place of the one in the name, and by the same rule for a page: all tools
+that name it have to be paid for. The word is taken from the device's list only, never from a chat app, and the first one a
+tool gives stands while the device is connected. It is ignored for a tool whose name belongs to an app's kind already, and
+when it names `library`, `library.purchases` or a section no purchase covers; the tool then needs a rented home. It gives no
+access. That the program keeps to its section is Colophon's to hold (from its commit cc0d788e; earlier versions pass the
+key without checking it), and the relay can't see it.
+
+An answer through the tunnel may be just under 16 MiB, which holds a page of 1 MiB however it is written. The relay sets no
+limit of its own; Cloudflare's for a received WebSocket message is 32 MiB. A chat app's request stays under 2 MB.
 
 ## Other device messages
 
@@ -102,7 +131,7 @@ Per-tunnel/device surfaces have different policy and still require device checks
 | `{"type":"push-token","token":"<hex>","environment":"production"\|"development","topic":"<bundle ID>"}` | nothing | `topic` is kept only when the operator lists it in `APNS_TOPICS`; otherwise `APNS_TOPIC` applies. |
 | `{"type":"push-test"}` | `{"type":"push-test","sent":true}` or `{"type":"push-test","reason":…}` | A silent push to this device only. |
 | `{"type":"usage"}` | `{"type":"usage",…,"wake":true\|false}` | `wake` says whether this device can be woken. |
-| `{"type":"entitlement","jws":"<proof> <proof>…"}` or `{"type":"entitlement","proofs":[…]}` (a `jws` proof is `tx` or `tx~renewal`; `renewalJWS` still works with one proof) | `{"type":"entitlement","active":bool,"code":…,"by":…,"until":…,"kinds":[…],"checker"?}` | `code` as in step 3. Google Play proofs go in `proofs`. |
+| `{"type":"entitlement","jws":"<proof> <proof>…"}` or `{"type":"entitlement","proofs":[…]}` (a `jws` proof is `tx` or `tx~renewal`; `renewalJWS` still works with one proof) | `{"type":"entitlement","active":bool,"code":…,"by":…,"until":…,"kinds":[…],"signIn":1,"checker"?}` | `code` as in step 3. Google Play proofs go in `proofs`. |
 
 Queued writes need durable device command-ID deduplication, including across
 restarts. Lost replies do not prove execution failed.
