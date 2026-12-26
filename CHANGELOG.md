@@ -2,6 +2,11 @@
 
 ## Unreleased developer preview
 
+- Tawny's tools before sign-in have names every chat app takes (`reading_saved__items`): Claude refuses a whole connector
+  for one name with a dot. The card asks for the device's tools under the same names, so it needs a device that offers them.
+- The Save button on Tawny's card calls a tool of its own, `save_ticked_links`, which is marked for the card alone
+  (`_meta.ui.visibility: ["app"]`). It saves on the same terms as `save_links`: the relay can't check that a chat app keeps
+  the model from calling it, and nothing depends on that.
 - A code entered at the wrong address is answered with the address its library uses. When a device answers a sign-in with
   400, the page says the device and the relay are on different versions. The `entitlement` frame carries `signIn: 1`, the
   version of the sign-in details, so a device can tell an older relay, which sends none. Stockpea's pages name where

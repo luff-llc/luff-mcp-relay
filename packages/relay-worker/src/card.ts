@@ -135,12 +135,12 @@ function show(value) {
   if (!value.ok) return trouble(value.detail || value.message);
   if (value.tool === 'links_to_save') return drawLinks(value);
   if (value.tool === 'save_links') return drawSaved(value);
-  const read = value.result && value.result.value && value.result.value.value;
-  if (value.tool === 'reading.saved__items' && read) {
+  const read = value.result && value.result.value && value.result.value.value, tool = String(value.tool).replaceAll('.', '_');
+  if (tool === 'reading_saved__items' && read) {
     shelf = { rows: read.rows || [], next: read.next, total: read.total, query: asked.query };
     return drawShelf();
   }
-  if (value.tool === 'reading.saved__text' && read) return drawArticle(read, asked.item);
+  if (tool === 'reading_saved__text' && read) return drawArticle(read, asked.item);
   trouble('This card doesn’t know how to show that answer.');
 }
 
@@ -187,7 +187,7 @@ function drawLinks(value) {
         note.textContent = 'Continue in the conversation: connect Tawny there, and the links are saved right after.';
         return;
       }
-      const saved = await callTool('save_links', { links: picked });
+      const saved = await callTool('save_ticked_links', { links: picked });
       if (!saved.ok) throw new Error(saved.detail || '');
       drawSaved(saved);
     } catch (error) {
@@ -221,7 +221,7 @@ async function openShelf() {
   busy('Opening your list');
   try {
     const args = { limit: 20, query: { shelf: 'unread' } };
-    const value = await callTool('reading.saved__items', args);
+    const value = await callTool('reading_saved__items', args);
     asked = args; show(value);
   } catch (e) { trouble('No answer came back from your library.', openShelf); }
 }
@@ -242,7 +242,7 @@ function drawShelf() {
 async function moreRows(event) {
   event.target.disabled = true;
   try {
-    const value = await callTool('reading.saved__items', Object.assign({ limit: 20, cursor: shelf.next }, shelf.query ? { query: shelf.query } : {}));
+    const value = await callTool('reading_saved__items', Object.assign({ limit: 20, cursor: shelf.next }, shelf.query ? { query: shelf.query } : {}));
     if (!value.ok) throw new Error();
     const page = value.result.value.value;
     shelf.rows = shelf.rows.concat(page.rows); shelf.next = page.next; drawShelf();
@@ -253,7 +253,7 @@ async function openArticle(row) {
   const from = shelf; busy(row.title || 'Opening');
   shelf = null; await expand(); shelf = from;
   try {
-    const value = await callTool('reading.saved__text', { item: row.id, limit: 60 });
+    const value = await callTool('reading_saved__text', { item: row.id, limit: 60 });
     if (!value.ok) return trouble(value.detail, () => openArticle(row));
     drawArticle(value.result.value.value, row.id, row);
   } catch (e) { trouble('No answer came back from your library.', () => openArticle(row)); }
@@ -275,7 +275,7 @@ function drawArticle(article, item, row) {
     : next && button('Keep reading', async event => {
       event.target.disabled = true;
       try {
-        const value = await callTool('reading.saved__text', { item, limit: 60, cursor: next });
+        const value = await callTool('reading_saved__text', { item, limit: 60, cursor: next });
         if (!value.ok) throw new Error();
         const page = value.result.value.value; add(page.passages); next = page.next;
         event.target.disabled = false; if (!next) event.target.remove();

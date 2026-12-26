@@ -21,7 +21,7 @@
 // While no device is online, the relay can wake an iPhone or iPad with a silent push.
 import { DurableObject } from 'cloudflare:workers';
 import { chatName, codeOf, isNonce, plainAddress, returnsTo, SIGN_IN_VERSION, signInDigest } from './sign-in.js';
-import { addPageOf, type ChatStart, notReached, ownsTool, RELAY_TOOLS, saveLinks, shownTools, SIGNED_IN, startAnswer, startCapabilities, startOf, TAWNY_START } from './start.js';
+import { addPageOf, type ChatStart, notReached, ownsTool, RELAY_TOOLS, saveLinks, SAVING_TOOLS, shownTools, SIGNED_IN, startAnswer, startCapabilities, startOf, TAWNY_START } from './start.js';
 import { STOCKPEA_START } from './stockpea-start.js';
 
 interface PendingReply {
@@ -2258,13 +2258,13 @@ export class Gateway extends Tunnel {
       if (!message || Array.isArray(message) || message.jsonrpc !== '2.0' || typeof message.method !== 'string') {
         return { status: 400, body: JSON.stringify({ error: 'invalid_request' }) };
       }
-      const savesLinks = message.params?.name === 'save_links' && ownsTool(start, 'save_links');
+      const savesLinks = SAVING_TOOLS.includes(message.params?.name) && ownsTool(start, message.params?.name);
       if (!CHAT_METHODS.includes(message.method)
         || (message.method === 'tools/call' && (typeof message.params?.name !== 'string' || !this.toolAllowed(savesLinks ? 'reading.saved__capture' : message.params.name, covered)))) {
         return { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: message.id ?? null, error: { code: -32601, message: this.appBrand ? `This tool or method is not available through this ${this.appBrand} connector.` : 'This tool or method is not available through Ligature.' } }) };
       }
     }
-    if (message?.method === 'tools/call' && message.params?.name === 'save_links' && ownsTool(start, 'save_links')) {
+    if (message?.method === 'tools/call' && SAVING_TOOLS.includes(message.params?.name) && ownsTool(start, message.params?.name)) {
       return this.saveLinks(message.id, message.params.arguments, device, headers);
     }
     // Exactly one attempt. A disconnected device or lost response must never

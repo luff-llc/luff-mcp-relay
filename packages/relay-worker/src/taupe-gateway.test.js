@@ -678,7 +678,9 @@ test('before signing in a chat app sees the tools and the card and can show link
     assert.deepEqual(hello.capabilities.extensions['io.modelcontextprotocol/ui'].mimeTypes, ['text/html;profile=mcp-app']);
     const { tools } = await ask('tools/list');
     assert.deepEqual(tools.filter(tool => tool.securitySchemes[0].type === 'noauth').map(tool => tool.name), ['links_to_save']);
-    for (const tool of tools) assert.ok(tool.title && tool.annotations && tool.name.length <= 64, tool.name);
+    // Claude refuses the whole connector for one name outside this.
+    for (const tool of tools) assert.ok(tool.title && tool.annotations && /^[a-zA-Z0-9_-]{1,64}$/.test(tool.name), tool.name);
+    assert.deepEqual(tools.filter(tool => tool._meta?.ui?.visibility).map(tool => [tool.name, tool._meta.ui.visibility]), [['save_ticked_links', ['app']]]);
     const { contents } = await ask('resources/read', { uri: tools[0]._meta.ui.resourceUri });
     assert.equal(contents[0].mimeType, 'text/html;profile=mcp-app');
     assert.deepEqual(contents[0]._meta.ui.csp, { connectDomains: [], resourceDomains: [] });
@@ -689,7 +691,7 @@ test('before signing in a chat app sees the tools and the card and can show link
     assert.deepEqual(shown.structuredContent, { ok: true, tool: 'links_to_save', connected: false, left: 2, links: [
       { url: 'https://www.example.com/a?id=4', title: 'The first', site: 'example.com' }, { url: 'https://example.net/', title: 'example.net', site: 'example.net' }] });
 
-    for (const name of ['save_links', 'reading.saved__items', 'reading.saved__capture', 'nonsense']) {
+    for (const name of ['save_links', 'save_ticked_links', 'reading_saved__items', 'reading.saved__capture', 'nonsense']) {
       const refused = await h.call('/tawny/mcp', message('tools/call', { name, arguments: { links: [{ url: 'https://example.com' }] } }));
       assert.equal(refused.status, 401, name);
       assert.match(refused.headers.get('www-authenticate'), /resource_metadata="https:\/\/relay\.example\/\.well-known\/oauth-protected-resource\/tawny\/mcp", error="invalid_token", scope="library"/);
@@ -715,20 +717,21 @@ test('a connected chat saves links through the device’s own search and capture
       return captures[params.arguments.url];
     };
     const links = ['new', 'direct', 'refused', 'lost', 'readonly', 'have'].map(name => ({ url: `https://example.com/${name}` }));
-    const save = async () => (await (await h.call('/tawny/mcp', h.mcp(token, 'tools/call', { name: 'save_links', arguments: { links } }))).json()).result;
+    const save = async (name = 'save_links') => (await (await h.call('/tawny/mcp', h.mcp(token, 'tools/call', { name, arguments: { links } }))).json()).result;
     const saved = await save();
     assert.deepEqual(saved.structuredContent.links.map(link => link.state), ['waiting', 'saved', 'failed', 'uncertain', 'notAllowed', 'already']);
     assert.match(saved.content[0].text, /not saved yet/);
     const captured = () => calls.filter(call => call.name === 'reading.saved__capture');
     assert.equal(captured().length, 5, 'one capture a link, none for the one already there, and no retry');
     assert.ok(h.state.mcp.every(call => call.headers.authorization === 'Bearer mrg_taupe_device_key'), 'the device checks this chat’s own key');
-    await save();
+    // The card's button saves on the same terms as the chat's own tool.
+    assert.deepEqual((await save('save_ticked_links')).structuredContent, saved.structuredContent);
     const ids = captured().filter(call => call.arguments.url.endsWith('/new')).map(call => [call.arguments.id, call._meta['colophon/requestId']]);
     assert.deepEqual(ids[0], ids[1], 'asking again names the same save');
 
-    h.state.tools = [{ name: 'reading.saved__items', inputSchema: {} }, { name: 'library.purchases__list', inputSchema: {} }];
+    h.state.tools = [{ name: 'reading_saved__items', inputSchema: {} }, { name: 'library.purchases__list', inputSchema: {} }];
     const { tools } = (await (await h.call('/tawny/mcp', h.mcp(token, 'tools/list'))).json()).result;
-    assert.deepEqual(tools.map(tool => [tool.name, Boolean(tool._meta?.ui)]), [['links_to_save', true], ['save_links', true], ['reading.saved__items', true]]);
+    assert.deepEqual(tools.map(tool => [tool.name, Boolean(tool._meta?.ui)]), [['links_to_save', true], ['save_links', true], ['save_ticked_links', true], ['reading_saved__items', true]]);
 
     // The device leaves: the chat is told so in words, and the connector keeps its tools.
     const device = h.libraries.get(tunnelId);
