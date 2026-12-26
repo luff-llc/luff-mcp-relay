@@ -110,6 +110,17 @@ answered with `-32002`, or at a library's own address with what the library has 
 only; which chat may read which page is the device's to decide. The tools, cards and limits themselves are Colophon's
 (`docs/agent-access.md` and `crates/colophon-agent/cards.json` there), and the relay keeps no list of its own.
 
+### A tool that names its section
+
+An app's own tools can't carry a section of the library in their names (`links__send`). Such a tool may say in the device's
+`tools/list` which one it works in: `_meta["colophon/section"]: "reading.saved"`. At `/mcp` and at a library's own address a
+relay that charges then goes by that section in place of the one in the name, and by the same rule for a page: all tools
+that name it have to be paid for. The word is taken from the device's list only, never from a chat app, and the first one a
+tool gives stands while the device is connected. It is ignored for a tool whose name belongs to an app's kind already, and
+when it names `library`, `library.purchases` or a section no purchase covers; the tool then needs a rented home. It gives no
+access. That the program keeps to its section is Colophon's to hold (from its commit cc0d788e; earlier versions pass the
+key without checking it), and the relay can't see it.
+
 An answer through the tunnel may be just under 16 MiB, which holds a page of 1 MiB however it is written. The relay sets no
 limit of its own; Cloudflare's for a received WebSocket message is 32 MiB. A chat app's request stays under 2 MB.
 

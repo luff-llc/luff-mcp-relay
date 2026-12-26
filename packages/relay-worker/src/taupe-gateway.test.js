@@ -895,6 +895,65 @@ test('at a library’s own address, one paid kind opens only its own tools and a
   assert.deepEqual(await sepia.names(), ['library__status', 'reading.books__list', 'reading.saved__list']);
 });
 
+test('an app’s own tool is charged by the library section the device’s list gives it, and can’t claim one to pay less', async t => {
+  for (const address of ['/mcp', `/t/${tunnelId}/mcp`]) await t.test(address, async () => {
+    const h = harness({ app: null });
+    await h.ready;
+    const library = h.libraries.get(tunnelId), token = 'mca_synthetic_section';
+    const store = address === '/mcp' ? h.marginaliaStore : library.store;
+    store.set(`access:${createHash('sha256').update(token).digest('base64url')}`, { grant: 'g1', expires: Date.now() + 60_000 });
+    store.set('grant:g1', { token: 'mrg_taupe_device_key', name: 'Synthetic Chat', clientId: 'mcc_1', created: Date.now(), resource: origin + address, ...(address === '/mcp' ? { tunnel: tunnelId } : {}) });
+    const ask = async (method, params) => (await h.call(address, h.mcp(token, method, params))).json();
+    const names = async () => (await ask('tools/list')).result.tools.map(tool => tool.name);
+    const opens = async name => Boolean((await ask('tools/call', { name })).result);
+    const reads = async uri => Boolean((await ask('resources/read', { uri })).result);
+    const tool = (name, section, page) => ({ name, _meta: { ...(section === undefined ? {} : { 'colophon/section': section }), ...(page ? { ui: { resourceUri: page } } : {}) } });
+    const card = 'ui://links/card.html', shared = 'ui://links/shared.html', plain = 'ui://links/plain.html';
+    const listed = [
+      tool('links__send', 'reading.saved', card),
+      tool('links__mixed', 'reading.saved', shared), tool('notes2__mixed', 'notes', shared),
+      tool('links__plain', undefined, plain),
+      // What a program could try: the section every purchase opens, receipts, one with no price, nonsense, and a new price for a name that has one.
+      tool('links__free', 'library'), tool('links__free2', 'library.devices'), tool('links__receipts', 'library.purchases'), tool('links__own', 'kitchen2'),
+      tool('links__odd', 'reading.saved__x'), tool('links__list', ['reading.saved']), tool('links__case', 'Reading.saved'),
+      tool('listening_podcasts__read', 'reading.saved'), tool('library_purchases__list', 'reading.saved'),
+    ];
+    h.state.tools = listed;
+    h.state.tool = () => ({ result: { content: [] } });
+    h.state.page = ({ method }) => ({ result: method === 'resources/list' ? { resources: [card, shared, plain, 'ui://links/unnamed.html'].map(uri => ({ uri })) } : { contents: [] } });
+    library.tunnel.env.RELAY_FREE = undefined;
+    cover(h, ['saved']);
+
+    const lists = () => h.state.mcp.filter(call => call.message.method === 'tools/list').length;
+    assert.equal(await opens('links__send'), true, 'before any list, the relay asks for one itself');
+    assert.equal(lists(), 1);
+    assert.ok(h.state.mcp.every(call => call.headers.authorization === 'Bearer mrg_taupe_device_key'), 'with this chat’s own key');
+    assert.equal(await opens('links__send'), true);
+    assert.equal(lists(), 1, 'and only once');
+    assert.deepEqual(await names(), ['links__send', 'links__mixed']);
+    for (const { name } of listed.slice(2)) assert.equal(await opens(name), false, name);
+    assert.equal(await opens('links__unlisted'), false);
+    assert.deepEqual((await ask('resources/list')).result.resources.map(page => page.uri), [card], 'a page costs what every tool that names it costs');
+    assert.deepEqual([await reads(card), await reads(shared), await reads(plain), await reads('ui://links/unnamed.html')], [true, false, false, false]);
+
+    // The first section stands while the device is connected; a chat app can't name one.
+    h.state.tools = [tool('links__send', 'notes'), tool('links__plain', 'reading.saved')];
+    await names();
+    assert.equal(await opens('links__plain'), false);
+    assert.equal(Boolean((await ask('tools/call', { name: 'links__plain', _meta: { 'colophon/section': 'reading.saved' } })).result), false);
+    // Another connection starts over.
+    library.sockets[library.sockets.indexOf(h.phone)] = Object.assign(Object.create(h.phone), { tunnel: library.tunnel });
+    library.tunnel.activeSocket = null;
+    assert.equal(await opens('links__send'), false, 'now it works in notes');
+
+    cover(h, ['podcasts']);
+    assert.equal(await opens('listening_podcasts__read'), true, 'a name with a price keeps it');
+    cover(h, ['*']);
+    for (const name of ['links__send', 'links__plain']) assert.equal(await opens(name), true, name);
+    assert.equal(await opens('library_purchases__list'), false);
+  });
+});
+
 test('a new app joins with one description: plain tool names count as its own data, and its hints pass through', async () => {
   relay.APP_GATEWAYS.pantry = { key: 'pantry', brand: 'Pantry', relayName: 'Ligature', devices: 'iPhone', scopes: ['library.read'], resourceName: 'Pantry', instructions: 'Synthetic.',
     tools: null, plainTools: true, kind: 'pantry', kindWords: 'groceries', namespaces: ['pantry'], place: 'Settings › Access' };
