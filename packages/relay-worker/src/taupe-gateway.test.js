@@ -1007,21 +1007,23 @@ test('an app’s own tool is charged by the library section the device’s list 
     assert.deepEqual(h.state.mcp.map(call => call.message.params?.cursor ?? call.message.method), ['initialize', 'tools/list', '2', 'tools/list', '2']);
 
     // While a list is unanswered no page or call goes on. The answer decides, and two lists count in the order they are answered.
+    const until = async done => { while (!done()) await new Promise(resolve => setImmediate(resolve)); };
+    let waiting = 0; // what has asked the library for its turn
+    const { inTurn } = library.tunnel;
+    library.tunnel.inTurn = function (...args) { waiting++; return inTurn.apply(this, args); };
     const turn = async (...answers) => {
-      const release = [];
-      h.state.listed = () => new Promise(resolve => { const answer = answers.shift(); release.push(() => resolve({ result: { tools: answer } })); });
-      const settle = async done => { for (let n = 0; n < 200 && !done(); n++) await new Promise(resolve => setImmediate(resolve)); };
-      h.state.mcp.length = 0;
-      const lists = [];
-      for (const _ of [...answers]) { lists.push(ask('tools/list')); await settle(() => false); }
-      const page = reads(card), call = opens('links__send');
-      for (let n = 0; n < lists.length; n++) {
-        await settle(() => release.length > n);
-        await settle(() => false);
-        assert.deepEqual(h.state.mcp.map(sent => sent.message.method), Array(n + 1).fill('tools/list'), 'nothing overtakes the list');
-        release[n]();
+      const release = [], count = answers.length;
+      h.state.listed = () => new Promise(resolve => { const tools = answers.shift(); release.push(() => { h.state.mcp.push({ message: { method: 'answered' } }); resolve({ result: { tools } }); }); });
+      h.state.mcp.length = waiting = 0;
+      const asked = [];
+      for (const start of [...answers.map(() => () => ask('tools/list')), () => reads(card), () => opens('links__send')]) {
+        asked.push(start());
+        await until(() => waiting === asked.length);
       }
-      return [await page, await call];
+      for (let n = 0; n < count; n++) { await until(() => release.length > n); release[n](); }
+      const [page, call] = (await Promise.all(asked)).slice(count);
+      assert.deepEqual(h.state.mcp.slice(0, 2 * count).map(sent => sent.message.method), Array(count).fill(['tools/list', 'answered']).flat(), 'nothing overtakes a list');
+      return [page, call];
     };
     const saved = [tool('links__send', 'reading.saved', card)], notes = [tool('links__send', 'notes', card)];
     h.state.listed = () => ({ result: { tools: saved } });
