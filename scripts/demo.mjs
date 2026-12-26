@@ -29,6 +29,9 @@ const signInNonce = randomBytes(32).toString('hex');
 let signInDigest = '';
 let revoked = false;
 let sealedCalls = 0;
+// The longest page Colophon passes, 1 MiB, of characters that JSON writes in six bytes each.
+const longestPage = '\u0001'.repeat(1 << 20);
+let longestFrame = 0;
 let deviceFailure;
 let child;
 let socket;
@@ -87,17 +90,19 @@ function handleDeviceMessage(message) {
   } else if (method === 'POST' && path === '/mcp') {
     assert.equal(headers.authorization, `Bearer ${deviceToken}`);
     const rpc = JSON.parse(body);
-    assert.equal(rpc.method, 'tools/call');
-    assert.equal(rpc.params.name, 'knowledge_search');
-    answer = revoked ? { status: 401, body: '{"error":{"code":"unauthorized"}}' }
+    if (rpc.method !== 'resources/read') assert.deepEqual([rpc.method, rpc.params.name], ['tools/call', 'knowledge_search']);
+    answer = rpc.method === 'resources/read' ? { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { contents: [{ uri: rpc.params.uri, text: longestPage }] } }) }
+      : revoked ? { status: 401, body: '{"error":{"code":"unauthorized"}}' }
       : { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: {
         isError: false, content: [{ type: 'text', text: JSON.stringify({ pointers: [{ item: 'synthetic-note', title: 'Demo note' }] }) }],
       } }) };
   } else {
     throw new Error(`Unexpected device request ${method} ${path}`);
   }
-  socket.send(JSON.stringify({ id: message.id, status: 200, contentType: 'application/json',
-    body: Buffer.from(opened.sealReply(answer)).toString('base64') }));
+  const frame = JSON.stringify({ id: message.id, status: 200, contentType: 'application/json',
+    body: Buffer.from(opened.sealReply(answer)).toString('base64') });
+  longestFrame = Math.max(longestFrame, frame.length);
+  socket.send(frame);
 }
 
 async function pairingCode() {
@@ -191,6 +196,12 @@ async function main() {
     assert.equal(wrongAudience.status, 400);
     assert.ok(sealedCalls >= 3);
     console.log('✓ sealed read and wrong-audience rejection');
+
+    const page = await call('/mcp', { method: 'POST', headers: { authorization: `Bearer ${tokens.access_token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'resources/read', params: { uri: 'ui://demo/page' } }) });
+    assert.equal((await page.json()).result.contents[0].text, longestPage);
+    assert.ok(longestFrame > 14_000_000 && longestFrame < 16 * 1024 * 1024, `a frame of ${longestFrame} bytes`);
+    console.log(`✓ the longest page, ${(longestFrame / 1024 / 1024).toFixed(1)} MiB through the tunnel`);
 
     revoked = true;
     assert.equal((await read()).status, 401);

@@ -5,16 +5,23 @@
 - Tawny's tools before sign-in have names every chat app takes (`reading_saved__items`): Claude refuses a whole connector
   for one name with a dot. The card asks for the device's tools under the same names, so it needs a device that offers them.
 - When Tawny's card can't open an article, it still offers the original page and the way back to the list.
-- The Save button on Tawny's card calls a tool of its own, `save_ticked_links`, which is marked for the card alone
-  (`_meta.ui.visibility: ["app"]`). It saves on the same terms as `save_links`: the relay can't check that a chat app keeps
-  the model from calling it, and nothing depends on that.
+- Tawny's card follows Colophon's standard for cards (`docs/agent-access.md` 5.2 there). Only `links_to_save` names the
+  card, because a chat app opens a new one at every call of a tool that does. A person can add a link, untick and Send. Send
+  leaves suggestions (`send_links`, which replaces `save_links`), the person saves them in Tawny, and the answer always says
+  `by: "agent"`. The list is only on the card, so the card tells the chat app what is ticked (`ui/update-model-context`).
+- "Connect instead" on the card sends its message in the form MCP Apps asks for; before, a chat app could refuse it.
+- A device's own pages (MCP Apps) pass through: `resources/list`, `resources/templates/list` and `resources/read` with their
+  errors, `_meta.ui` in `tools/list`, and `resources` and the `io.modelcontextprotocol/ui` extension in the `initialize`
+  answer. A page `ui://<section>/<name>` is charged like that section's tools, and a list leaves out the others. Taupe's
+  fixed tool list has no pages. The door still takes its five methods. `npm run demo` sends the longest page Colophon
+  passes, 14.2 MiB sealed, through the local Workers runtime.
 - A code entered at the wrong address is answered with the address its library uses. When a device answers a sign-in with
   400, the page says the device and the relay are on different versions. The `entitlement` frame carries `signIn: 1`, the
   version of the sign-in details, so a device can tell an older relay, which sends none. Stockpea's pages name where
   Stockpea keeps its chat apps (Household).
 - A library's own address (`/t/<id>/mcp`) follows the same paid rule as `/mcp`: an app's purchase opens the tools for its
   kind of data, and everything else needs a rented home. Before, any one paid kind opened every tool there. It takes one
-  JSON-RPC message at a time and the five methods the other addresses take, and never passes a tool for the library's receipts.
+  JSON-RPC message at a time and the methods the other addresses take, and never passes a tool for the library's receipts.
 - The code a person compares while a chat app signs in is made from the sign-in itself: its name, client ID, return
   address, PKCE challenge and scopes, with a nonce from the device. `POST /api/v1/pairings` now carries those details, with
   the client ID in `clientId`; `client` is still the sentence that says the relay can read the traffic. An approval for another sign-in is refused. A device that sends no
@@ -31,7 +38,7 @@
 - Starting from a chat (`CHAT_START_APPS="tawny"`, off by default): Tawny's gateway answers the
   handshake, its tool list, its card and `links_to_save` before anyone signs in, and every library
   call with a 401 that names the scope, so a chat app can offer to connect. The card (MCP Apps)
-  shows links to save, saved articles and the reader. `save_links` runs the device's own search
+  shows links to save, saved articles and the reader. `send_links` runs the device's own search
   and capture for each link and reports each outcome. On this gateway an offline device or missing
   paid access is told as a tool result instead of an HTTP error.
 - An app is one entry in `APP_GATEWAYS`: its wording, its kind of data and namespaces, and whether

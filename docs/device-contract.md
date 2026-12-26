@@ -95,10 +95,23 @@ implementing compatibility.
 
 Root MCP permits `search_library`, `knowledge_search`, `knowledge_open`, `get_item`,
 `add_note`, `add_insight`, `suggest_notes`, `get_suggestion`, plus
-initialize/ping/initialized/list/call. `collect_link` is excluded until the device
+initialize/ping/initialized/list/call and a device's pages (below). `collect_link` is excluded until the device
 enforces URL-fetch SSRF protection. A different product must review this allowlist,
 annotations, scopes, initialization instructions and consent pages together.
 Per-tunnel/device surfaces have different policy and still require device checks.
+
+## Pages
+
+A device may bring pages that a chat app shows (MCP Apps). The relay passes on `resources/list`,
+`resources/templates/list` and `resources/read` with their errors, and in the `initialize` answer `resources` and
+`extensions["io.modelcontextprotocol/ui"]`. The address is `ui://<section>/<name>`, at most 200 characters. A page is
+allowed and charged like a tool of that section (`<section>__page`): a list leaves out the others, and reading one is
+answered with `-32002`, or at a library's own address with what the library has to pay for. The relay sees the address
+only; which chat may read which page is the device's to decide. The tools, cards and limits themselves are Colophon's
+(`docs/agent-access.md` and `crates/colophon-agent/cards.json` there), and the relay keeps no list of its own.
+
+An answer through the tunnel may be just under 16 MiB, which holds a page of 1 MiB however it is written. The relay sets no
+limit of its own; Cloudflare's for a received WebSocket message is 32 MiB. A chat app's request stays under 2 MB.
 
 ## Other device messages
 

@@ -897,7 +897,7 @@ test('root catalog curates device-authorized tools and annotates honest read/wri
   assert.equal(listed.result.tools[1].annotations.idempotentHint, false);
   assert.equal(listed.result.tools[2].annotations.readOnlyHint, true);
   const before = entry.state.mcp.length;
-  for (const method of ['tools/call', 'resources/list']) {
+  for (const method of ['tools/call', 'resources/subscribe']) {
     const response = await (await h.call('/mcp', mcpRequest(tokens.access_token, method, { name: 'delete_item' }))).json();
     assert.equal(response.error.code, -32601);
     assert.equal(response.error.message, 'This tool or method is not available through Ligature.');
@@ -1140,7 +1140,7 @@ test('universal initialization gives library guidance and drops unsupported capa
   } }) });
   const response = await (await h.call('/mcp', mcpRequest(tokens.access_token, 'initialize'))).json();
   assert.equal(response.result.protocolVersion, '2025-03-26');
-  assert.deepEqual(response.result.capabilities, { tools: {} });
+  assert.deepEqual(response.result.capabilities, { tools: {}, resources: {} }, 'pages pass, prompts don’t');
   assert.doesNotMatch(response.result.instructions, /Marginalia|pending_requests|notebook|text_version|Suggestions/);
   assert.deepEqual(response.result.serverInfo, { name: 'Marginalia', version: '1' });
   const firstInstructions = response.result.instructions.slice(0, 512);

@@ -21,7 +21,7 @@
 // While no device is online, the relay can wake an iPhone or iPad with a silent push.
 import { DurableObject } from 'cloudflare:workers';
 import { chatName, codeOf, isNonce, plainAddress, returnsTo, SIGN_IN_VERSION, signInDigest } from './sign-in.js';
-import { addPageOf, type ChatStart, notReached, ownsTool, RELAY_TOOLS, saveLinks, SAVING_TOOLS, shownTools, SIGNED_IN, startAnswer, startCapabilities, startOf, TAWNY_START } from './start.js';
+import { addPageOf, type ChatStart, notReached, ownsTool, RELAY_TOOLS, saveLinks, SENDS_LINKS, shownTools, SIGNED_IN, startAnswer, startCapabilities, startOf, TAWNY_START, UI_EXTENSION } from './start.js';
 import { STOCKPEA_START } from './stockpea-start.js';
 
 interface PendingReply {
@@ -396,7 +396,8 @@ export function marginaliaRelayPage(origin: string): Response {
 // credential, stores nothing about these calls and logs nothing. Public vars only.
 const DOOR_PATH = '/door/mcp';
 const DOOR_METADATA_PATH = '/.well-known/oauth-protected-resource/door/mcp';
-const CHAT_METHODS = ['initialize', 'ping', 'notifications/initialized', 'tools/list', 'tools/call'];
+const DOOR_METHODS = ['initialize', 'ping', 'notifications/initialized', 'tools/list', 'tools/call'];
+const CHAT_METHODS = [...DOOR_METHODS, 'resources/list', 'resources/templates/list', 'resources/read'];
 const DOOR_TOKEN_MAX = 16_384;
 const DOOR_JWKS_MAX = 65_536;
 const DOOR_KEYS_FRESH_MS = 10 * 60_000;
@@ -631,7 +632,7 @@ export async function handleDoor(request: Request, env: Env, origin: string, con
   // A key given twice could mean two things to two readers, so such a body is refused.
   if (!isPlain(message) || message.jsonrpc !== '2.0' || typeof message.method !== 'string' || doorRepeatsKey(text)) return withCORS(json(400, { error: 'invalid_request' }));
   const call = { id: message.id, method: message.method };
-  if (!CHAT_METHODS.includes(message.method)) {
+  if (!DOOR_METHODS.includes(message.method)) {
     if (!Object.hasOwn(message, 'id')) return withCORS(new Response(null, { status: 202 }));
     return withCORS(json(200, { jsonrpc: '2.0', id: message.id ?? null, error: { code: -32601, message: 'This method is not available through the door.' } }));
   }
@@ -1656,11 +1657,18 @@ poll();
       if (typeof name !== 'string' || !opensTool(name, app, null)) return refuse('This tool is not available through Ligature.');
       if (!opensTool(name, app, covered)) return refuse(accessNeeded(null, { ...access, code: 'otherKind' }));
     }
-    if (message.method !== 'tools/list') return null;
+    if (message.method === 'resources/read') {
+      const tool = toolOfPage(message.params?.uri);
+      if (!tool || !opensTool(tool, app, null)) return json(200, { jsonrpc: '2.0', id: message.id ?? null, error: NO_SUCH_PAGE });
+      if (!opensTool(tool, app, covered)) return refuse(accessNeeded(null, { ...access, code: 'otherKind' }));
+    }
+    const pages = ['resources/list', 'resources/templates/list'].includes(message.method ?? '');
+    if (message.method !== 'tools/list' && !pages) return null;
     return reply => {
       try {
-        const answer = JSON.parse(reply) as { error?: unknown; result?: { tools?: { name?: unknown }[] } };
+        const answer = JSON.parse(reply) as { error?: unknown; result?: PageList & { tools?: { name?: unknown }[] } };
         if (answer.error) return reply;
+        if (pages) { openPages(answer.result, tool => opensTool(tool, app, covered)); return JSON.stringify(answer); }
         if (!Array.isArray(answer.result?.tools)) return null;
         answer.result.tools = answer.result.tools.filter(tool => typeof tool?.name === 'string' && opensTool(tool.name, app, covered));
         return JSON.stringify(answer);
@@ -2086,6 +2094,22 @@ function opensTool(name: string, app: AppGatewayConfig | null, covered: string[]
   const kind = kindOfTool(name, app);
   return covered === null || kind === null || covered.includes(kind);
 }
+/// The tool name a page (`ui://<section>/<name>`, MCP Apps) is judged by. A page is charged like the tools of the section
+/// in its address, and like them the relay goes by the name alone: the device decides which pages a chat may read.
+/// Null for any other address.
+export function toolOfPage(uri: unknown): string | null {
+  const section = typeof uri === 'string' && uri.length <= 200 ? /^ui:\/\/([a-z0-9._]+)\/./.exec(uri)?.[1] : null;
+  const tool = `${section}__page`;
+  return section && COLOPHON_TOOL.test(tool) ? tool : null;
+}
+type PageList = { resources?: { uri?: unknown }[]; resourceTemplates?: { uriTemplate?: unknown }[] };
+/// A device's list of pages, down to the ones whose section `allowed` opens.
+function openPages(result: PageList | undefined, allowed: (tool: string) => boolean): void {
+  const open = (uri: unknown) => { const tool = toolOfPage(uri); return tool !== null && allowed(tool); };
+  if (Array.isArray(result?.resources)) result.resources = result.resources.filter(page => open(page?.uri));
+  if (Array.isArray(result?.resourceTemplates)) result.resourceTemplates = result.resourceTemplates.filter(page => open(page?.uriTemplate));
+}
+const NO_SUCH_PAGE = { code: -32002, message: 'There is no such resource.' };
 /// The App Store `appAccountToken` an app sets on a purchase for a library: the first 16 bytes
 /// of SHA-256("luff-library:" + library ID), as a UUID. It ties the purchase to the library.
 export async function libraryAccountToken(library: string): Promise<string> {
@@ -2251,25 +2275,40 @@ export class Gateway extends Tunnel {
       return { status: 403, body: JSON.stringify({ error: 'wrong_app', message: 'This library is for another app.' }) };
     }
     const start = this.start;
-    let message: { jsonrpc?: string; id?: unknown; method?: string; params?: { name?: string; arguments?: unknown } } | undefined;
+    let message: { jsonrpc?: string; id?: unknown; method?: string; params?: { name?: string; uri?: unknown; arguments?: unknown } } | undefined;
     const covered = path === '/mcp' ? (await device.coveredKinds())?.kinds ?? null : null;
     if (path === '/mcp') {
       try { message = JSON.parse(body); } catch { return { status: 400, body: JSON.stringify({ error: 'invalid_request' }) }; }
       if (!message || Array.isArray(message) || message.jsonrpc !== '2.0' || typeof message.method !== 'string') {
         return { status: 400, body: JSON.stringify({ error: 'invalid_request' }) };
       }
-      const savesLinks = SAVING_TOOLS.includes(message.params?.name) && ownsTool(start, message.params?.name);
+      const savesLinks = message.params?.name === SENDS_LINKS && ownsTool(start, SENDS_LINKS);
       if (!CHAT_METHODS.includes(message.method)
         || (message.method === 'tools/call' && (typeof message.params?.name !== 'string' || !this.toolAllowed(savesLinks ? 'reading.saved__capture' : message.params.name, covered)))) {
         return { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: message.id ?? null, error: { code: -32601, message: this.appBrand ? `This tool or method is not available through this ${this.appBrand} connector.` : 'This tool or method is not available through Ligature.' } }) };
       }
     }
-    if (message?.method === 'tools/call' && SAVING_TOOLS.includes(message.params?.name) && ownsTool(start, message.params?.name)) {
+    if (message?.method === 'resources/read') {
+      const tool = toolOfPage(message.params?.uri);
+      if (!tool || !this.toolAllowed(tool, covered)) return { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: message.id ?? null, error: NO_SUCH_PAGE }) };
+    }
+    if (message?.method === 'tools/call' && message.params?.name === SENDS_LINKS && ownsTool(start, SENDS_LINKS)) {
       return this.saveLinks(message.id, message.params?.arguments, device, headers);
     }
     // Exactly one attempt. A disconnected device or lost response must never
     // replay a write, even when the caller supplied a command_id.
     const reply = await device.chatDeviceCall(method, path, headers, body);
+    if (reply?.status === 200 && ['resources/list', 'resources/templates/list'].includes(message?.method ?? '')) {
+      let result: { error?: unknown; result?: PageList };
+      try { result = JSON.parse(reply.body); } catch { return null; }
+      if (!result || typeof result !== 'object' || Array.isArray(result)) return null;
+      // A device without pages may not know the method: an app with a card of the relay's own still has that one.
+      const own = this.app && start?.card ? startAnswer(message ?? {}, this.app, start, false) as { result: PageList } : null;
+      if (result.error) return own ? { status: 200, body: JSON.stringify(own) } : reply;
+      openPages(result.result, tool => this.toolAllowed(tool, covered));
+      if (own && Array.isArray(result.result?.resources)) result.result.resources.unshift(...own.result.resources ?? []);
+      return { status: 200, body: JSON.stringify(result) };
+    }
     if (reply?.status === 200 && ['initialize', 'tools/list'].includes(message?.method ?? '')) {
       let result: { result?: { tools?: Record<string, unknown>[]; nextCursor?: string; instructions?: string; capabilities?: Record<string, unknown> } };
       try { result = JSON.parse(reply.body); } catch { return null; }
@@ -2287,7 +2326,11 @@ export class Gateway extends Tunnel {
       }
       if (message?.method === 'initialize' && result.result) {
         result.result.instructions = this.connectorInstructions;
-        result.result.capabilities = { tools: result.result.capabilities?.tools ?? {}, ...(start ? startCapabilities(start) : {}) };
+        // Pages (MCP Apps) are named where the device has them; the relay passes no subscription to them. Taupe's fixed list has none.
+        const { tools = {}, resources, extensions } = (result.result.capabilities ?? {}) as { tools?: unknown; resources?: unknown; extensions?: Record<string, unknown> };
+        const ui = extensions?.[UI_EXTENSION];
+        result.result.capabilities = { tools, ...(resources && !this.toolsFixed ? { resources: {} } : {}),
+          ...(ui && !this.toolsFixed ? { extensions: { [UI_EXTENSION]: ui } } : {}), ...(start ? startCapabilities(start) : {}) };
         if (start) result.result.instructions = `${start.instructions} ${this.connectorInstructions}`;
       }
       return { status: reply.status, body: JSON.stringify(result) };
@@ -2295,7 +2338,7 @@ export class Gateway extends Tunnel {
     return reply;
   }
 
-  /// `save_links`: the device's own search and capture for each link, with this chat's key, so the
+  /// `send_links`: the device's own search and capture for each link, with this chat's key, so the
   /// device decides whether each is saved, waits for the person or is refused.
   private async saveLinks(id: unknown, args: unknown, device: DurableObjectStub<Tunnel>, headers: Record<string, string>): Promise<{ status: number; body: string }> {
     let ended: { status: number; body: string } | null = null;
