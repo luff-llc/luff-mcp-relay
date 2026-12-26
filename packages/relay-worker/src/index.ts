@@ -2265,7 +2265,7 @@ export class Gateway extends Tunnel {
       }
     }
     if (message?.method === 'tools/call' && SAVING_TOOLS.includes(message.params?.name) && ownsTool(start, message.params?.name)) {
-      return this.saveLinks(message.id, message.params.arguments, device, headers);
+      return this.saveLinks(message.id, message.params?.arguments, device, headers);
     }
     // Exactly one attempt. A disconnected device or lost response must never
     // replay a write, even when the caller supplied a command_id.
