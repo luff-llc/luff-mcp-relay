@@ -126,10 +126,12 @@ const openLink = url => request('ui/open-link', { url }).catch(() => {});
 const addressWith = (page, picked) => page + '#links=' + encodeURIComponent(picked.map(link => link.url).join('\n'));
 const busy = title => { draw(head(title, 'Tawny'), el('div', { class: 'wait' }), el('div', { class: 'wait' }), el('div', { class: 'wait' })); card.setAttribute('aria-busy', 'true'); };
 
-function trouble(detail, again) {
-  draw(head('Tawny can’t show this'), el('p', { class: 'say', role: 'status' }, detail || 'No answer came back from your library.'),
-    again ? actions(button('Try again', again, true)) : null);
+function trouble(detail, again, row) {
+  const original = row && /^https?:/.test(row.url) ? button('Open the original', () => openLink(row.url)) : null;
+  draw(row && backToShelf(), head('Tawny can’t show this'), el('p', { class: 'say', role: 'status' }, detail || 'No answer came back from your library.'),
+    again ? actions(button('Try again', again, true), original) : null);
 }
+const backToShelf = () => shelf ? el('button', { type: 'button', class: 'back', onclick: drawShelf }, '‹ Your saved articles') : null;
 
 function show(value) {
   if (!value.ok) return trouble(value.detail || value.message);
@@ -207,7 +209,7 @@ function drawSaved(value) {
   const has = state => value.links.filter(link => link.state === state).length;
   const saved = has('saved'), wait = has('waiting'), already = has('already'), rest = value.links.length - saved - wait - already;
   const title = rest === value.links.length ? 'Nothing was saved' : wait ? (wait === 1 ? '1 link waits for your OK' : wait + ' links wait for your OK') : saved ? 'Saved ' + links(saved) : 'Already in Tawny';
-  const next = wait ? 'Open Tawny and accept them in Settings › Library › Access.'
+  const next = wait ? 'Open Tawny and accept ' + (wait === 1 ? 'it' : 'them') + ' in Settings › Library › Access.'
     : has('notAllowed') ? 'This chat can read your library but not suggest changes. Allow suggestions in Tawny: Settings › Library › Access.'
     : has('uncertain') ? 'Look in Tawny before you save the ones with no answer again.'
     : has('failed') ? 'Nothing was changed for the links that didn’t save.' : 'They are in Unread on every device that has your library.';
@@ -254,12 +256,12 @@ async function openArticle(row) {
   shelf = null; await expand(); shelf = from;
   try {
     const value = await callTool('reading_saved__text', { item: row.id, limit: 60 });
-    if (!value.ok) return trouble(value.detail, () => openArticle(row));
+    if (!value.ok) return trouble(value.detail, () => openArticle(row), row);
     drawArticle(value.result.value.value, row.id, row);
-  } catch (e) { trouble('No answer came back from your library.', () => openArticle(row)); }
+  } catch (e) { trouble('No answer came back from your library.', () => openArticle(row), row); }
 }
 function drawArticle(article, item, row) {
-  const back = shelf ? el('button', { type: 'button', class: 'back', onclick: drawShelf }, '‹ Your saved articles') : null;
+  const back = backToShelf();
   const address = article.address || (row && row.url);
   const original = address && /^https?:/.test(address) ? button('Open the original', () => openLink(address)) : null;
   if (!article.passages) return draw(back, head((row && row.title) || 'No saved text yet', 'Tawny'),

@@ -776,7 +776,8 @@ test('a flood of distinct addresses cannot lock out a new one', async () => {
   assert.equal((await door(rig, { headers: { 'cf-connecting-ip': '198.51.100.7' } })).status, 401);
 });
 
-test('IPv6 addresses are counted per /64', async () => {
+test('IPv6 addresses are counted per /64', async t => {
+  holdClock(t);
   const rig = makeRig();
   const status = ip => door(rig, { headers: { 'cf-connecting-ip': ip } }).then(reply => reply.status);
   for (let index = 0; index < 120; index++) assert.equal(await status(`2001:db8:1:2:${index.toString(16)}::1`), 401);

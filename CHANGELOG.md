@@ -4,6 +4,7 @@
 
 - Tawny's tools before sign-in have names every chat app takes (`reading_saved__items`): Claude refuses a whole connector
   for one name with a dot. The card asks for the device's tools under the same names, so it needs a device that offers them.
+- When Tawny's card can't open an article, it still offers the original page and the way back to the list.
 - The Save button on Tawny's card calls a tool of its own, `save_ticked_links`, which is marked for the card alone
   (`_meta.ui.visibility: ["app"]`). It saves on the same terms as `save_links`: the relay can't check that a chat app keeps
   the model from calling it, and nothing depends on that.

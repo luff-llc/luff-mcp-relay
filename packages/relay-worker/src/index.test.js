@@ -40,6 +40,9 @@ function socket() {
 const id = 'a'.repeat(32);
 const url = `https://relay.example/t/${id}/mcp`;
 
+/// Limits count per clock minute, so a test that fills one must not cross into the next.
+function holdClock(t) { const now = Date.now(); t.mock.method(Date, 'now', () => now); }
+
 test('device heartbeat is answered without waking the object', () => {
   const { heartbeat } = fixture();
   assert.equal(heartbeat.request, '{"type":"ping"}');
@@ -272,7 +275,8 @@ test('a sealed write waits for an offline library and is delivered once a device
   assert.equal([...store.keys()].filter(key => key.startsWith('queue:')).length, 0);
 });
 
-test('one caller cannot flood a library', async () => {
+test('one caller cannot flood a library', async t => {
+  holdClock(t);
   const phone = device('iOS', 1);
   const { tunnel } = library([phone]);
   phone.tunnel = tunnel;
@@ -1048,7 +1052,8 @@ test('a denied pairing issues no code; on-device revocation and expired access t
   assert.equal((await h.call('/mcp', mcpRequest(next.access_token, 'tools/list'))).status, 401);
 });
 
-test('root OAuth validates client metadata, bounds bodies and rate limits callers without exposing internal RPC', async () => {
+test('root OAuth validates client metadata, bounds bodies and rate limits callers without exposing internal RPC', async t => {
+  holdClock(t);
   const h = await universalFixture();
   for (const body of [null, { redirect_uris: 'https://chat.example' }, { redirect_uris: [123] }, { redirect_uris: ['https://chat.example/#fragment'] },
     { redirect_uris: [redirectUri], token_endpoint_auth_method: 'client_secret_basic' }, { redirect_uris: [redirectUri], grant_types: ['password'] },

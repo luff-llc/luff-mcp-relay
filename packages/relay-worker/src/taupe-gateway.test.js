@@ -205,6 +205,9 @@ async function finishAuthorization(h, clientId, options = {}) {
   return { tokens: await tokenResponse.json(), picked };
 }
 
+/// Limits count per clock minute, so a test that fills one must not cross into the next.
+function holdClock(t) { const now = Date.now(); t.mock.method(Date, 'now', () => now); }
+
 test('Taupe universal OAuth completes DCR, code selection, device approval, token exchange and curated read-only MCP', async () => {
   const h = harness();
   await h.ready;
@@ -340,7 +343,8 @@ test('Taupe OAuth metadata, bearer challenge, universal admission and app brandi
   assert.match(unknown.headers.get('www-authenticate'), /oauth-protected-resource\/taupe\/mcp/);
 });
 
-test('Taupe admission rejects an unread stalled body before forwarding and rate-limits the address', async () => {
+test('Taupe admission rejects an unread stalled body before forwarding and rate-limits the address', async t => {
+  holdClock(t);
   const h = harness();
   await h.ready;
   let cancelBody;
