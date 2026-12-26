@@ -4,6 +4,28 @@
 
 - Added `ligature-device`, a device-side adapter that serves a local stdio MCP server through the relay.
 - `marginalia-connect` gained a passthrough mode for devices that serve another MCP server's tools, and reports a device refusal as a JSON-RPC error.
+- A library covered only by a rented home can prove itself to the relay with a member-signed
+  Colophon call (`membership: {headers, body}` in the `entitlement` frame, body `{library, tunnel}`).
+  The relay checks the body names this tunnel and library and passes `{tunnel, headers, body}` to
+  the checker, which verifies the signature.
+- The paywall asks LUFF's checker (`RELAY_CHECK_URL`, `RELAY_CHECK_TOKEN`) by library and kind,
+  passing on the device's proofs; the relay's own App Store verifier, its notification
+  handling and the entitlement index are gone (notifications are forwarded to
+  `RELAY_NOTIFICATIONS_URL`). A library claim counts only after the checker accepted one of
+  that tunnel's own proofs for it.
+- Every app gateway is paid: with the paywall on, Sepia, Tawny and Fawn libraries need coverage too.
+- Coverage by library and kind: a path serves only tools of kinds the library is covered for.
+- One gateway per app at `/<app>/mcp` for Taupe, Sepia, Tawny and Fawn, from one table: each
+  app's name, code steps, scopes and metadata. Only Taupe is paid and only Taupe's tools are
+  narrowed by the relay; the other apps' gateways (and the root) pass Colophon's
+  `namespace__tool` tools, which the device narrows per pairing. The app on a forwarded request
+  comes from the path only.
+- One relay: merged the work Marginalia's copy gained after the extraction (Oct 25 to 26,
+  through Marginalia `213a87fb`): Taupe's gateway at `/taupe`, Taupe Tunnel's App Store
+  entitlement check with App Store Server Notifications, wake-ups under each app's own
+  topic with scoped key pairs, and a hosted agent that stays quiet without an AI binding.
+  APNs topics are operator settings (`APNS_TOPICS`, `APNS_SCOPED_TOPICS`), not built in.
+  Pages for libraries other than Taupe's keep the neutral wording.
 - Named the project Ligature; the Worker package is `@luff-llc/ligature` (unpublished). Wire and cryptographic identifiers are unchanged.
 - Added the door, an off-by-default pass-through MCP address at `/door/mcp` for staging.
 - Extracted the existing relay and Node bridge into a clean standalone history.

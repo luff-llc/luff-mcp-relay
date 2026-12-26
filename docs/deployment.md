@@ -54,7 +54,49 @@ content the operator processes. Review consent, model and limits before adding a
 
 Apple wake needs your own `APNS_TEAM_ID`, `APNS_TOPIC`, `APNS_KEY_ID` and
 `APNS_KEY_P8`. Store key material with `wrangler secret put`, never source files.
-No Apple production identity is supplied. Optional Directory verification uses
+No Apple production identity is supplied. One relay can wake several apps: list
+their bundle IDs in `APNS_TOPICS` (comma-separated; `APNS_TOPIC` is the default for
+a device that names none). A device that names a topic listed in
+`APNS_SCOPED_TOPICS` is woken only with that environment's own key pair
+(`APNS_PRODUCTION_KEY_ID`/`_P8` or `APNS_SANDBOX_KEY_ID`/`_P8`).
+
+### App gateways and Taupe Tunnel
+
+Each LUFF app has its own OAuth gateway at `/<app>/mcp`: `taupe`, `sepia`, `tawny`
+and `fawn` (`APP_GATEWAYS` in the source). Each has its own metadata
+(`/.well-known/oauth-protected-resource/<app>/mcp`), the app's name and its steps
+for showing a pairing code on the sign-in pages, and the scopes a pairing asks for.
+A library becomes an app's library once one of its devices names the app in
+`ready` (the first app to do so keeps it), and then answers only on that app's
+gateway; the root `/mcp` serves libraries that name no app. Taupe's gateway passes
+only Taupe's read-only podcast tools. The others ask for `library.read` and
+`library.propose` and pass the Colophon tools (`reading.books__setPlan`: dotted namespace, `__`, tool) the device lists,
+which the device has already narrowed to what the pairing may use. Taupe's gateway
+keeps its own Durable Object class (`TaupeGateway`); the others are named objects
+(`app:<key>`) in `GATEWAY`, so adding one needs no migration.
+
+Chat-app access is paid in every app (Mike, 5 December 2026). With `TUNNEL_PAYWALL = "on"`,
+the relay asks LUFF's checker whether a library is covered for a kind of data: podcasts
+(Taupe), books (Sepia), saved (Tawny), notes (Fawn), or `*` for a rented home, which covers
+every kind. `RELAY_CHECK_URL` is the checker's `POST …/check` address and the secret
+`RELAY_CHECK_TOKEN` its bearer. The relay verifies no purchase itself: it passes on the
+proofs its device sent (`entitlement` frames) and keeps none.
+
+The device names its library in the WebSocket header `X-Colophon-Library`. That is only the
+device's claim, and a library ID isn't a secret, so the relay asks about a library only after
+the checker accepted at least one of this tunnel's own proofs for it (`accepted` in the
+answer; the checker matches a purchase's `appAccountToken`, the first 16 bytes of
+SHA-256(`luff-library:` + library ID) as a UUID). A covered answer is kept until its end or
+an hour, a refusal five minutes; an unreachable checker means not covered. While the relay
+charges, a path lists and calls only tools whose namespace is a covered kind (`library__`
+tools always; `library.purchases` tools never). A library with only a rented home proves its claim
+with a member-signed Colophon call whose body names the library and the tunnel (`membership`); the
+relay checks the names and the checker verifies the signature.
+
+App Store Server Notifications (Version 2) that arrive at `/v1/appstore/notifications` go
+on unchanged to `RELAY_NOTIFICATIONS_URL`. The `ENTITLEMENT_INDEX` binding and the empty
+`EntitlementIndex` class stay so that migration `v4` holds. These need the `TAUPE_GATEWAY` and `ENTITLEMENT_INDEX`
+bindings and migration `v4`. Without `TUNNEL_PAYWALL` nothing is charged. Optional Directory verification uses
 the `OPENAI_APPS_CHALLENGE` secret; it is unrelated to OAuth.
 
 ## The door (staging only)
