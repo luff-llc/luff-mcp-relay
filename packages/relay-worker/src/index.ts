@@ -1249,25 +1249,53 @@ export class Tunnel extends DurableObject<Env> {
     if (response.status !== 200) return { status: response.status, body: await response.text() };
     try {
       const reply = await sealed.openReply(await response.text());
-      if (path === '/mcp' && reply.status === 200 && readMessage(body)?.method === 'tools/list' && device === this.route()) this.learnTools(device, reply.body);
-      return reply;
+      const asked = path === '/mcp' && reply.status === 200 && readMessage(body)?.method;
+      // The answer counts for the connection it was asked on, so only while that one still answers.
+      const answered = device === this.route() ? device : null;
+      if (asked === 'initialize') this.hearMark(answered, reply.body);
+      return asked === 'tools/list' ? { ...reply, body: await this.learnTools(answered, headers, reply.body) } : reply;
     } catch { return null; }
+  }
+
+  /// Whether Colophon on each connected device vouches for the sections in its tool lists: its own `initialize` answer, which
+  /// a program behind it can't write, carries the mark. Known by connection, so a device that connects again starts over.
+  private marked = new WeakMap<WebSocket, boolean>();
+  private hearMark(device: WebSocket | null, body: string): void {
+    if (!device || this.marked.has(device)) return;
+    try {
+      const { result } = JSON.parse(body) as { result?: { capabilities?: { experimental?: Record<string, unknown> } } };
+      const mark = result?.capabilities?.experimental?.[SECTION];
+      if (result) this.marked.set(device, typeof mark === 'object' && mark !== null && !Array.isArray(mark));
+    } catch { /* No answer to go by: asked again with the next list. */ }
   }
 
   /// What each connected device's tool lists said of its tools, for as long as it stays connected. The first section a
   /// tool names stands, as in Colophon; its page is the one of the last list. Nothing is stored.
   private listed = new WeakMap<WebSocket, Map<string, ListedTool>>();
-  private learnTools(device: WebSocket | null, body: string): void {
-    if (!device) return;
-    let tools: unknown;
-    try { tools = (JSON.parse(body) as { result?: { tools?: unknown } }).result?.tools; } catch { return; }
-    const known = this.listed.get(device) ?? new Map<string, ListedTool>();
-    this.listed.set(device, known);
-    for (const tool of Array.isArray(tools) ? tools : []) {
-      if (typeof tool?.name !== 'string' || (known.size >= MAX_LISTED && !known.has(tool.name))) continue;
-      const said = listedTool(tool);
-      known.set(said.name, { ...said, section: known.has(said.name) ? known.get(said.name)!.section : said.section });
+  /// Learns a tool list and gives it back without the sections that Colophon doesn't vouch for, so that nothing after this
+  /// can go by one. The mark is asked for once a connection, and only when a list names a section that would count.
+  private async learnTools(device: WebSocket | null, headers: Record<string, string>, body: string): Promise<string> {
+    let answer: { result?: { tools?: unknown } } | null;
+    try { answer = JSON.parse(body); } catch { return body; }
+    const tools = (Array.isArray(answer?.result?.tools) ? answer.result.tools : []).filter(tool => typeof tool?.name === 'string');
+    const claims = tools.filter(tool => sectionSaid(tool) !== null);
+    if (claims.length && device && !this.marked.has(device)) {
+      await this.sealedCall('POST', '/mcp', headers, JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize',
+        params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'Ligature', version: '1' } } }));
     }
+    const mark = device ? this.marked.get(device) : undefined;
+    if (!mark) for (const tool of claims) delete tool._meta[SECTION];
+    // Without an answer about the mark nothing is learned: the first word would stand, and this isn't the device's.
+    if (device && (mark !== undefined || !claims.length)) {
+      const known = this.listed.get(device) ?? new Map<string, ListedTool>();
+      this.listed.set(device, known);
+      for (const tool of tools) {
+        if (known.size >= MAX_LISTED && !known.has(tool.name)) continue;
+        const said = listedTool(tool);
+        known.set(said.name, { ...said, section: known.has(said.name) ? known.get(said.name)!.section : said.section });
+      }
+    }
+    return claims.length && !mark ? JSON.stringify(answer) : body;
   }
   /// The listed tools of the device that answers now. Where they don't have what is asked for, this chat app's own list is
   /// asked for once: after the relay slept, say, or when the device connected again.
@@ -2142,15 +2170,17 @@ export function toolOfPage(uri: unknown): string | null {
   const tool = `${section}__page`;
   return section && COLOPHON_TOOL.test(tool) ? tool : null;
 }
+/// Where a tool names the section it works in, and the mark in the device's `initialize` answer that Colophon holds it to that.
+const SECTION = 'colophon/section';
 /// What a device's tool list says of one tool: the section of the library it works in (`_meta["colophon/section"]`, null
 /// for none that counts) and the page it brings.
 export interface ListedTool { name: string; section: string | null; page: string | null }
 /// The section a listed tool is charged by in place of the one in its name. An app's own tools can't have a library
-/// section in their names (`links__send`), so they may say which one they work in, and Colophon holds the program behind
-/// it to that one. It counts only where the name itself belongs to no app's kind, and only for a section that does: a name
+/// section in their names (`links__send`), so they may say which one they work in, and a Colophon that gives the mark holds
+/// the program behind it to that one; without the mark `learnTools` has taken the section off the list. It counts only where the name itself belongs to no app's kind, and only for a section that does: a name
 /// that has a price keeps it, and `library`, which every purchase opens, can't be claimed.
 export function sectionSaid(tool: Record<string, unknown>): string | null {
-  const name = tool.name, said = (tool._meta as Record<string, unknown> | null | undefined)?.['colophon/section'];
+  const name = tool.name, said = (tool._meta as Record<string, unknown> | null | undefined)?.[SECTION];
   if (typeof name !== 'string' || typeof said !== 'string' || !COLOPHON_TOOL.test(name) || !opensTool(name, null, null)) return null;
   if (said.includes('__') || !COLOPHON_TOOL.test(`${said}__tool`)) return null;
   return kindOfTool(name) === 'other' && ![null, 'other'].includes(kindOfTool(`${said}__tool`)) ? said : null;

@@ -118,8 +118,13 @@ relay that charges then goes by that section in place of the one in the name, an
 that name it have to be paid for. The word is taken from the device's list only, never from a chat app, and the first one a
 tool gives stands while the device is connected. It is ignored for a tool whose name belongs to an app's kind already, and
 when it names `library`, `library.purchases` or a section no purchase covers; the tool then needs a rented home. It gives no
-access. That the program keeps to its section is Colophon's to hold (from its commit cc0d788e; earlier versions pass the
-key without checking it), and the relay can't see it.
+access.
+
+The section counts only while Colophon vouches for it: `capabilities.experimental["colophon/section"]: {}` in the device's
+own `initialize` answer, which a program behind Colophon can't write. Without that mark the relay goes by the name alone and
+takes `colophon/section` off the tool list it passes on. It asks for the mark itself, with the chat app's own key, at most
+once a connection and only when a list names a section that would count. The mark and the sections are both forgotten when
+the device connects again.
 
 An answer through the tunnel may be just under 16 MiB, which holds a page of 1 MiB however it is written. The relay sets no
 limit of its own; Cloudflare's for a received WebSocket message is 32 MiB. A chat app's request stays under 2 MB.

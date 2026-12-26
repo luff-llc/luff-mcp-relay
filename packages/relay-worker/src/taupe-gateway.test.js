@@ -919,17 +919,24 @@ test('an app’s own tool is charged by the library section the device’s list 
       tool('listening_podcasts__read', 'reading.saved'), tool('library_purchases__list', 'reading.saved'),
     ];
     h.state.tools = listed;
+    h.state.hello = { capabilities: { tools: {}, experimental: { 'colophon/section': {} } } };
     h.state.tool = () => ({ result: { content: [] } });
     h.state.page = ({ method }) => ({ result: method === 'resources/list' ? { resources: [card, shared, plain, 'ui://links/unnamed.html'].map(uri => ({ uri })) } : { contents: [] } });
     library.tunnel.env.RELAY_FREE = undefined;
     cover(h, ['saved']);
 
-    const lists = () => h.state.mcp.filter(call => call.message.method === 'tools/list').length;
+    const asked = method => h.state.mcp.filter(call => call.message.method === method).length;
+    const lists = () => asked('tools/list');
+    const reconnect = () => {
+      const old = library.sockets.find(socket => socket === h.phone || Object.getPrototypeOf(socket) === h.phone);
+      library.sockets[library.sockets.indexOf(old)] = Object.assign(Object.create(h.phone), { tunnel: library.tunnel });
+      library.tunnel.activeSocket = null;
+    };
     assert.equal(await opens('links__send'), true, 'before any list, the relay asks for one itself');
     assert.equal(lists(), 1);
     assert.ok(h.state.mcp.every(call => call.headers.authorization === 'Bearer mrg_taupe_device_key'), 'with this chat’s own key');
     assert.equal(await opens('links__send'), true);
-    assert.equal(lists(), 1, 'and only once');
+    assert.deepEqual([lists(), asked('initialize')], [1, 1], 'and only once, like Colophon’s mark');
     assert.deepEqual(await names(), ['links__send', 'links__mixed']);
     for (const { name } of listed.slice(2)) assert.equal(await opens(name), false, name);
     assert.equal(await opens('links__unlisted'), false);
@@ -942,9 +949,31 @@ test('an app’s own tool is charged by the library section the device’s list 
     assert.equal(await opens('links__plain'), false);
     assert.equal(Boolean((await ask('tools/call', { name: 'links__plain', _meta: { 'colophon/section': 'reading.saved' } })).result), false);
     // Another connection starts over.
-    library.sockets[library.sockets.indexOf(h.phone)] = Object.assign(Object.create(h.phone), { tunnel: library.tunnel });
-    library.tunnel.activeSocket = null;
+    reconnect();
     assert.equal(await opens('links__send'), false, 'now it works in notes');
+
+    // The section counts only while Colophon vouches for it: an answer without the mark leaves the name.
+    h.state.tools = listed;
+    reconnect();
+    assert.deepEqual([await opens('links__send'), await reads(card)], [true, true]);
+    const vouching = h.state.hello;
+    for (const experimental of [undefined, {}, { 'colophon/section': true }, { 'colophon/section': null }]) {
+      h.state.hello = { capabilities: { tools: {}, experimental } };
+      reconnect();
+      assert.deepEqual([await opens('links__send'), await reads(card), await names(), (await ask('resources/list')).result.resources], [false, false, [], []], JSON.stringify(experimental));
+    }
+    // A chat app's own `initialize` tells the relay too, and one that failed is asked again.
+    h.state.hello = vouching;
+    reconnect();
+    h.state.mcp.length = 0;
+    await ask('initialize', {});
+    assert.equal(await opens('links__send'), true);
+    assert.equal(asked('initialize'), 1);
+    h.state.hello = { toJSON: () => undefined }; // an answer without a result
+    reconnect();
+    assert.equal(await opens('links__send'), false, 'no answer about the mark');
+    h.state.hello = vouching;
+    assert.equal(await opens('links__send'), true, 'nothing was learned from that list');
 
     cover(h, ['podcasts']);
     assert.equal(await opens('listening_podcasts__read'), true, 'a name with a price keeps it');
