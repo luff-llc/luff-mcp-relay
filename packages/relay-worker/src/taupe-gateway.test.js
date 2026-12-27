@@ -478,6 +478,7 @@ test('every app tells a chat app that it can only suggest, and no card, title or
   const { shown, card } = relay.APP_GATEWAYS.tawny.start;
   for (const name of ['capture', 'setState', 'editMetadata']) assert.match(shown[`reading_saved__${name}`], /^Suggest /);
   assert.doesNotMatch(card.html, /'Saved '|: 'Saved'|on every device/);
+  assert.match(card.html, /has\('uncertain'\) \? 'Check in Tawny' : rest/, 'a link with no answer is never told as not sent');
 });
 
 test('scopes the device names are repeated to the chat app, unknown ones too, and give nothing by themselves', async () => {

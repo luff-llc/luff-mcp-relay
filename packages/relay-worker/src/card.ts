@@ -235,7 +235,7 @@ const STATES = { already: 'Already in Tawny', waiting: 'Suggested', notAllowed: 
 function drawSent(value) {
   const has = state => value.links.filter(link => link.state === state).length;
   const wait = has('waiting'), already = has('already'), rest = value.links.length - wait - already;
-  const title = rest === value.links.length ? 'Nothing was sent' : wait ? (wait === 1 ? '1 link waits in Tawny' : wait + ' links wait in Tawny') : 'Already in Tawny';
+  const title = wait ? (wait === 1 ? '1 link waits in Tawny' : wait + ' links wait in Tawny') : has('uncertain') ? 'Check in Tawny' : rest === value.links.length ? 'Nothing was sent' : 'Already in Tawny';
   const next = wait ? 'Not saved yet. To save ' + (wait === 1 ? 'it' : 'them') + ', open Tawny and accept ' + (wait === 1 ? 'it' : 'them') + ' in Settings › Library › Access.'
     : has('notAllowed') ? 'This chat can read your library but not suggest changes. Allow suggestions in Tawny: Settings › Library › Access.'
     : has('uncertain') ? 'Look in Tawny before you send the ones with no answer again.'
