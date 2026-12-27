@@ -1,11 +1,11 @@
-/// What a chat sees of Stockpea before anyone signs in: five of the tools a device lists, word for word as
-/// `stockpea mcp` lists them. The device's own list replaces them after sign-in.
+/// What a chat sees of Stockpea before anyone signs in: five of the tools a device lists, as `stockpea mcp` lists them,
+/// but for the two that suggest: here they say that the person accepts. The device's own list replaces them after sign-in.
 import type { ChatStart } from './start.js';
 
 export const STOCKPEA_START: ChatStart = {
   instructions:
     'Stockpea keeps a household’s groceries, shopping list, receipts and meals in the person’s own library. ' +
-    'Every tool needs that library: they connect it once, from the Stockpea app.',
+    'Every tool needs that library: they connect it once, from the Stockpea app. A tool that adds or saves leaves a suggestion, which the person accepts in Stockpea.',
   before: [
     { name: 'look_in_kitchen', title: 'Look in the kitchen',
       description: 'Lists the groceries at home with their place, stock level, amount and dates. `askFirst` names food that may make someone ill, past its days or of unknown age: suggest no meal with it before you have said so and asked the person since when it is there.',
@@ -26,13 +26,13 @@ export const STOCKPEA_START: ChatStart = {
       }, required: ['store'], additionalProperties: false },
       annotations: { title: 'See what to get at a store', readOnlyHint: true, destructiveHint: false, openWorldHint: false } },
     { name: 'add_to_list', title: 'Add to the shopping list',
-      description: 'Puts things on the shopping list. One that is on it already is not added again. Only for what the person said or asked for; an idea of your own is offered in words first.',
+      description: 'Suggests things for the shopping list; they are on it once the person accepts in Stockpea. One that is on it already is not added again. Only for what the person said or asked for; an idea of your own is offered in words first.',
       inputSchema: { type: 'object', properties: {
         items: { type: 'array', items: { type: 'object', properties: { name: { type: 'string', description: 'What to buy', minLength: 1, maxLength: 200 }, quantity: { type: 'string', description: 'How much', minLength: 1, maxLength: 60 } }, required: ['name'] }, minItems: 1, maxItems: 30, description: 'The things, 30 at most' },
       }, required: ['items'], additionalProperties: false },
       annotations: { title: 'Add to the shopping list', readOnlyHint: false, destructiveHint: false, openWorldHint: false } },
     { name: 'save_receipt', title: 'Save a receipt',
-      description: "Saves the text of a receipt, line by line with prices, for the household's Stockpea agent to match to the list. What is kept ends above the total: the total and how it was paid are left out on purpose. The answer has the text that was kept. A photo has to be read into text first. Only for what the person said or asked for; an idea of your own is offered in words first.",
+      description: "Suggests keeping the text of a receipt, line by line with prices; it is kept once the person accepts in Stockpea, for the household's Stockpea agent to match to the list. What is kept ends above the total: the total and how it was paid are left out on purpose. The answer has the text that was kept. A photo has to be read into text first. Only for what the person said or asked for; an idea of your own is offered in words first.",
       inputSchema: { type: 'object', properties: {
         text: { type: 'string', description: "The receipt's text, as printed", minLength: 1, maxLength: 60000 },
         day: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'The day on the receipt; today when left out, YYYY-MM-DD' },

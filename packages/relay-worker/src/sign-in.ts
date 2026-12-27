@@ -9,6 +9,8 @@ export interface SignIn {
 
 const utf8 = (text: string) => new TextEncoder().encode(text);
 const SIGN_IN_DOMAIN = 'colophon/chat-sign-in/1\n';
+/// The version in the line above, told to devices so they can tell an older relay, which says nothing.
+export const SIGN_IN_VERSION = 1;
 
 /// Characters that show nothing (U+2800 is the empty Braille pattern), and every kind of space.
 const UNSEEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Default_Ignorable_Code_Point}\u2800]/gu;

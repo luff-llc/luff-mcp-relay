@@ -4,6 +4,8 @@
 
 Requires Node.js **22.13 or newer**. This package is a Marginalia-specific adapter. It understands Marginalia's pairing, tool names, history format, and offline-write behavior; it is not a generic MCP relay client. The device must be online for reads and pairing approval. Supported writes can be held, still encrypted, until the device reconnects. A queued receipt means the write has **not yet been applied**.
 
+A chat app that uses `mcp` can only suggest: the tools that change the library at once are left out of its list and refused, and the person accepts each suggestion on the device. The commands a person runs themselves (`respond`, `import-books`, `call`, `proxy`) go as far as the key's scopes.
+
 ## Run the CLI
 
 For a development checkout, run `node bin/marginalia-connect.mjs --help` from this directory. To test the exact package artifact before publishing:
@@ -62,7 +64,7 @@ node bin/marginalia-connect.mjs import-books ./history.json \
   --config ./local-agent.json --apply --report ./applied-report.json
 ```
 
-Import defaults to a dry run and sends pages directly, one receipt at a time. Source systems need their own mapping into this format; the package does not read a Notion, Kindle, or other service export automatically. Ambiguous matches and rejected records appear in the report.
+Pairing doesn't ask for leave to add things unless you name it, so pair the key for an import with `--scopes library.read,library.text,library.add,reading.write`. Import defaults to a dry run and sends pages directly, one receipt at a time. Source systems need their own mapping into this format; the package does not read a Notion, Kindle, or other service export automatically. Ambiguous matches and rejected records appear in the report.
 
 ## Node API
 

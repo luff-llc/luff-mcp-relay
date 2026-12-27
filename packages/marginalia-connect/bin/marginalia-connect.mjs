@@ -16,7 +16,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { SealedClient, loadConfig, pair, pairingCode, resolvePairingCode } from '../src/client.mjs';
+import { SealedClient, chatMessage, loadConfig, pair, pairingCode, resolvePairingCode } from '../src/client.mjs';
 import { importHistory } from '../src/import.mjs';
 import { commandRunner, respondOnce } from '../src/respond.mjs';
 
@@ -97,12 +97,12 @@ async function main() {
           continue;
         }
         try {
-          const reply = await client.mcp(message);
-          if (reply && message.id !== undefined) process.stdout.write(JSON.stringify(reply) + '\n');
+          const reply = await chatMessage(client, message);
+          if (reply && (message?.id !== undefined || reply.error?.code === -32600)) process.stdout.write(JSON.stringify(reply) + '\n');
         } catch (error) {
           if (message.id === undefined) continue;
           const text = error.code === 'device_offline'
-            ? 'The device holding the library is offline (asleep, or Marginalia is closed or in the background on iPhone/iPad). Reads need it online; writes are held by the relay until it reconnects.'
+            ? 'The device holding the library is offline (asleep, or Marginalia is closed or in the background on iPhone/iPad). Reads need it online; suggestions are held by the relay until it reconnects.'
             : error.message;
           process.stdout.write(JSON.stringify(message.method === 'tools/call'
             ? { jsonrpc: '2.0', id: message.id, result: { isError: true, content: [{ type: 'text', text }] } }

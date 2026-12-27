@@ -52,6 +52,8 @@ export declare class SealedClient {
 }
 
 export declare const WRITE_TOOLS: Set<string>;
+export declare const DIRECT_TOOLS: Set<string>;
+export declare function chatMessage(client: SealedClient, message: McpMessage): Promise<McpReply | null>;
 export declare const DEFAULT_RELAY: string;
 export declare const DEFAULT_SCOPES: string[];
 export declare function pairingCode(value: unknown): string | null;

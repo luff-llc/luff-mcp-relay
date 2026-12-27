@@ -8,6 +8,9 @@ import { parseAddress, safetyCode, sealRequest } from './sealed.mjs';
 export const WRITE_TOOLS = new Set(['collect_link', 'add_note', 'add_book', 'add_highlight', 'add_insight',
   'set_reading_state', 'set_book_plan', 'suggest_notes', 'import_book_history']);
 
+/// The tools that change the library at once. A chat app never gets them: it suggests, and the person accepts each change.
+export const DIRECT_TOOLS = new Set([...WRITE_TOOLS, 'notebook_page_read'].filter(name => name !== 'suggest_notes'));
+
 export class RelayError extends Error {
   constructor(status, code, message) { super(message); this.status = status; this.code = code; }
 }
@@ -85,12 +88,27 @@ export class SealedClient {
   }
 }
 
+/// One MCP message of a chat app: as `client.mcp`, without the tools that change the library at once.
+export async function chatMessage(client, message) {
+  if (!message || typeof message !== 'object' || Array.isArray(message)) {
+    return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Send one JSON-RPC message.' } };
+  }
+  if (message.method === 'tools/call' && DIRECT_TOOLS.has(message.params?.name)) {
+    return { jsonrpc: '2.0', id: message.id ?? null, result: { isError: true, content: [{ type: 'text',
+      text: 'Nothing was changed. A chat app can only suggest changes, and the person accepts each one in their app.' }] } };
+  }
+  const reply = await client.mcp(message);
+  if (Array.isArray(reply?.result?.tools)) reply.result.tools = reply.result.tools.filter(tool => !DIRECT_TOOLS.has(tool?.name));
+  return reply;
+}
+
 export const DEFAULT_RELAY = 'https://relay.toolsperson.com';
 
 /// What a pairing asks for unless --scopes says otherwise: enough for either choice in
-/// Marginalia ("only what you ask about" or "everything you've kept"), and adding things.
+/// Marginalia ("only what you ask about" or "everything you've kept"), and suggesting. Nothing that changes the library
+/// at once, but answers to what the person asked for there (`requests.answer`).
 /// The person narrows it on their device; approval never grants more than this.
-export const DEFAULT_SCOPES = ['library.read', 'library.text', 'library.add', 'requests.answer', 'insights.write', 'suggestions.write'];
+export const DEFAULT_SCOPES = ['library.read', 'library.text', 'requests.answer', 'suggestions.write'];
 
 /// A pairing code as people type it ("k7q-2mf"), or null when the argument is not one.
 export function pairingCode(value) {
