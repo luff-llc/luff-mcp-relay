@@ -449,24 +449,41 @@ async function sepiaAuthorization(h, code = taupeCode) {
   return { client, resource, selectorHTML, selected, selectedHTML: await selected.text() };
 }
 
-test('sections to save in are not repeated without the scope that goes with them', async () => {
-  const h = harness({ app: 'sepia' });
-  await h.ready;
-  h.state.allowed = { scopes: ['library.read', 'library.propose'], save: ['reading.books'] };
-  const { client, resource, selectedHTML } = await sepiaAuthorization(h);
-  h.state.approved = true;
-  const approved = await (await h.call(`/sepia/oauth/authorize/status?request=${/request=([^"&]+)/.exec(selectedHTML)?.[1]}`)).json();
-  const tokens = await (await h.call('/sepia/oauth/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ grant_type: 'authorization_code', client_id: client.client_id, resource, code: new URL(approved.redirect).searchParams.get('code'),
-      redirect_uri: callback, code_verifier: verifier }).toString() })).json();
-  assert.equal(tokens.scope, 'library library.read library.propose');
-  assert.equal('save' in tokens, false);
+test('an approval that lets a chat app change the library directly connects nothing', async () => {
+  for (const allowed of [{ scopes: ['library.read', 'library.save'], save: ['reading.books'] }, { scopes: ['library.read', 'library.propose', 'library.save'] },
+    { scopes: ['library.read', 'library.propose'], save: ['reading.books'] }, { scopes: ['library.read'], save: 'reading.books' },
+    { scopes: ['library.read', 'library.add'] }, { scopes: ['library.read', 'insights.write'] }, { scopes: ['library.read', 'reading.write'] }]) {
+    const h = harness({ app: 'sepia' });
+    await h.ready;
+    h.state.allowed = allowed;
+    const { selectedHTML } = await sepiaAuthorization(h);
+    h.state.approved = true;
+    const status = () => h.call(`/sepia/oauth/authorize/status?request=${/request=([^"&]+)/.exec(selectedHTML)?.[1]}`).then(response => response.json());
+    const refused = await status();
+    assert.equal(refused.redirect, undefined, JSON.stringify(allowed));
+    assert.match(refused.message, /nothing was connected.*only suggest changes, and you accept each one.*allow suggestions only/);
+    assert.equal((await status()).redirect, undefined, 'asking again does not connect it either');
+  }
+});
+
+test('every app tells a chat app that it can only suggest, and no card, title or tool promises a change made at once', () => {
+  for (const app of Object.values(relay.APP_GATEWAYS)) {
+    if (app.scopes.includes('library.propose')) assert.match(app.instructions, new RegExp(`only suggest changes.*nothing changes until they accept it in ${app.brand}`), app.key);
+    else assert.match(app.instructions, /read only/, app.key);
+    assert.ok(app.scopes.every(scope => ['library.read', 'library.text', 'library.propose'].includes(scope)), app.key);
+    for (const tool of [...app.start?.before ?? [], ...app.start?.own ?? []].filter(tool => !tool.annotations.readOnlyHint)) {
+      assert.match(tool.description, /suggest.*(accepts|saves them) in /is, tool.name);
+    }
+  }
+  const { shown, card } = relay.APP_GATEWAYS.tawny.start;
+  for (const name of ['capture', 'setState', 'editMetadata']) assert.match(shown[`reading_saved__${name}`], /^Suggest /);
+  assert.doesNotMatch(card.html, /'Saved '|: 'Saved'|on every device/);
 });
 
 test('scopes the device names are repeated to the chat app, unknown ones too, and give nothing by themselves', async () => {
   const h = harness({ app: 'sepia' });
   await h.ready;
-  h.state.allowed = { scopes: ['library.read', 'library.save', 'library.save', 'library', 'bad scope', 'x".y', 7, `library.${'a'.repeat(80)}`], save: ['reading.books', 'reading.saved', 'reading.books', 'no spaces', 4] };
+  h.state.allowed = { scopes: ['library.read', 'library.later', 'library.later', 'library', 'bad scope', 'x".y', 7, `library.${'a'.repeat(80)}`], save: [] };
   h.state.tools = [{ name: 'reading.books__list', inputSchema: { type: 'object' } }];
   const { client, resource, selectedHTML } = await sepiaAuthorization(h);
   h.state.approved = true;
@@ -474,11 +491,10 @@ test('scopes the device names are repeated to the chat app, unknown ones too, an
   const ask = body => h.call('/sepia/oauth/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ client_id: client.client_id, resource, ...body }).toString() });
   const tokens = await (await ask({ grant_type: 'authorization_code', code: new URL(approved.redirect).searchParams.get('code'), redirect_uri: callback, code_verifier: verifier })).json();
-  assert.equal(tokens.scope, 'library library.read library.save');
-  assert.deepEqual(tokens.save, ['reading.books', 'reading.saved']);
+  assert.equal(tokens.scope, 'library library.read library.later');
+  assert.equal('save' in tokens, false);
   const refreshed = await (await ask({ grant_type: 'refresh_token', refresh_token: tokens.refresh_token })).json();
   assert.equal(refreshed.scope, tokens.scope, 'a refresh says the same');
-  assert.deepEqual(refreshed.save, tokens.save);
 
   const mcp = message => h.call('/sepia/mcp', { method: 'POST', headers: { authorization: `Bearer ${refreshed.access_token}`, 'content-type': 'application/json' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, ...message }) });
@@ -710,7 +726,7 @@ test('before signing in a chat app sees the tools and the card and can show link
   assert.equal(h.state.mcp.length, 0, 'no device was asked');
 });
 
-test('a connected chat saves links through the device’s own search and capture, once each, and says what became of each', async () => {
+test('a connected chat suggests links through the device’s own search and capture, once each, and says what became of each', async () => {
   const h = harness({ app: 'tawny' });
   await h.ready;
   await startingInChats(async () => {
@@ -727,7 +743,7 @@ test('a connected chat saves links through the device’s own search and capture
     const links = ['new', 'direct', 'refused', 'lost', 'readonly', 'have'].map(name => ({ url: `https://example.com/${name}` }));
     const save = async (name = 'send_links') => (await (await h.call('/tawny/mcp', h.mcp(token, 'tools/call', { name, arguments: { links } }))).json()).result;
     const saved = await save();
-    assert.deepEqual(saved.structuredContent.links.map(link => link.state), ['waiting', 'saved', 'failed', 'uncertain', 'notAllowed', 'already']);
+    assert.deepEqual(saved.structuredContent.links.map(link => link.state), ['waiting', 'uncertain', 'failed', 'uncertain', 'notAllowed', 'already'], 'a chat is never told that a link is saved');
     assert.match(saved.content[0].text, /not saved yet/);
     const captured = () => calls.filter(call => call.name === 'reading.saved__capture');
     assert.equal(captured().length, 5, 'one capture a link, none for the one already there, and no retry');
@@ -857,14 +873,18 @@ test('at a library’s own address, one paid kind opens only its own tools and a
     const resource = origin + address;
     library.store.set(`access:${createHash('sha256').update(token).digest('base64url')}`, { grant: 'g1', expires: Date.now() + 60_000 });
     library.store.set('grant:g1', { token: 'mrg_taupe_device_key', name: 'Synthetic Chat', clientId: 'mcc_1', created: Date.now(), resource });
-    h.state.tools = ['library__status', 'reading.books__list', 'reading.saved__list', 'kitchen__add', 'add_to_list', 'library.purchases__list'].map(name => ({ name }));
+    h.state.tools = ['library__status', 'reading.books__list', 'reading.saved__list', 'kitchen__add', 'add_to_list', 'library.purchases__list', 'add_note', 'set_reading_state'].map(name => ({ name }));
     h.state.tool = () => ({ result: { content: [] } });
     const ask = async (method, params) => (await h.call(address, h.mcp(token, method, params))).json();
     return { h, library, ask, names: async () => (await ask('tools/list')).result.tools.map(tool => tool.name) };
   };
   const all = ['library__status', 'reading.books__list', 'reading.saved__list', 'kitchen__add', 'add_to_list'];
   const { h, library, ask, names } = await connect();
-  assert.deepEqual(await names(), all, 'a relay that doesn’t charge passes everything but receipts');
+  assert.deepEqual(await names(), all, 'a relay that doesn’t charge passes everything but receipts and tools that change the library at once');
+  for (const name of ['collect_link', 'add_note', 'add_highlight', 'add_book', 'add_insight', 'import_book_history', 'set_reading_state', 'set_book_plan', 'notebook_page_read']) {
+    assert.match((await ask('tools/call', { name })).error.message, /not available/, name);
+  }
+  assert.ok(!h.state.mcp.some(call => call.message.method === 'tools/call'), 'none of them reached the device');
 
   library.tunnel.env.RELAY_FREE = undefined;
   cover(h, ['books']);

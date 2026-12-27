@@ -27,7 +27,7 @@ button.row:hover{background:var(--hover)}
 .title{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;font-weight:500}
 .site{display:block;color:var(--muted);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .state{color:var(--muted);font-size:13px;text-align:end;max-width:45%}
-.state.saved{color:var(--good)}
+
 input[type=checkbox]{width:20px;height:20px;margin:0;accent-color:var(--accent);flex:none}
 .actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
 .actions button{min-height:44px;padding:0 18px;border-radius:999px;font:600 15px var(--sans);cursor:pointer;border:1px solid var(--rule);background:transparent;color:var(--ink)}
@@ -231,15 +231,15 @@ function drawLinks(value) {
 const what = (title, site) => el('span', { class: 'what' }, el('span', { class: 'title', dir: 'auto' }, title || site || 'Untitled'), site ? el('span', { class: 'site' }, site) : null);
 
 // What the library did with each link. A sent list is closed: a new one is a new card.
-const STATES = { saved: 'Saved', already: 'Already in Tawny', waiting: 'Suggested', notAllowed: 'Not allowed yet', failed: 'Not sent', uncertain: 'No answer' };
+const STATES = { already: 'Already in Tawny', waiting: 'Suggested', notAllowed: 'Not allowed yet', failed: 'Not sent', uncertain: 'No answer' };
 function drawSent(value) {
   const has = state => value.links.filter(link => link.state === state).length;
-  const saved = has('saved'), wait = has('waiting'), already = has('already'), rest = value.links.length - saved - wait - already;
-  const title = rest === value.links.length ? 'Nothing was sent' : wait ? (wait === 1 ? '1 link waits in Tawny' : wait + ' links wait in Tawny') : saved ? 'Saved ' + links(saved) : 'Already in Tawny';
+  const wait = has('waiting'), already = has('already'), rest = value.links.length - wait - already;
+  const title = rest === value.links.length ? 'Nothing was sent' : wait ? (wait === 1 ? '1 link waits in Tawny' : wait + ' links wait in Tawny') : 'Already in Tawny';
   const next = wait ? 'Not saved yet. To save ' + (wait === 1 ? 'it' : 'them') + ', open Tawny and accept ' + (wait === 1 ? 'it' : 'them') + ' in Settings › Library › Access.'
     : has('notAllowed') ? 'This chat can read your library but not suggest changes. Allow suggestions in Tawny: Settings › Library › Access.'
     : has('uncertain') ? 'Look in Tawny before you send the ones with no answer again.'
-    : has('failed') ? 'Nothing was changed for the links that weren’t sent.' : 'They are in Unread on every device that has your library.';
+    : has('failed') ? 'Nothing was changed for the links that weren’t sent.' : 'Nothing new was sent.';
   draw(head(title, 'Tawny'), el('p', { class: 'say', role: 'status' }, next),
     el('ul', {}, ...value.links.map(link => el('li', {}, el('div', { class: 'row' }, what(link.title, link.site),
       el('span', { class: 'state ' + link.state }, STATES[link.state] || link.state))))),

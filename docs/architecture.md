@@ -64,6 +64,7 @@ answers coming back. The door holds no credential and stores nothing about the
 calls: no database writes, no logs. Only in-memory rate counters exist. The
 upstream gets the same `Authorization` header and decides what each tool may do;
 the door has no tool list of its own.
+So the door doesn't hold a chat app to suggestions as the other addresses do: don't put a library behind it with a key that may change it.
 The door is meant for staging. That is the operator's choice: the code does not enforce it, and the door is on wherever its three variables are set.
 `GET` and `DELETE` on `/door/mcp` answer 405. Addresses are counted per IPv6 /64.
 The door does not forward client-sent JSON-RPC responses, so upstream elicitation and sampling are not available through it, and an upstream stream is cut at 30 seconds.

@@ -2,6 +2,12 @@
 
 ## Unreleased developer preview
 
+- A chat app only suggests, and the person accepts each change in their app. An approval that lets a chat app change the library
+  directly (`library.save` and the like, or sections in `save`) connects nothing, and the token response no longer carries
+  `save`. The tools of an earlier library app that change the library at once (`add_note`, `add_insight` and seven more) pass at
+  no address, and a sign-in no longer asks for `library.add` or `insights.write`. The instructions, tool titles and Tawny's
+  card say that nothing changes until the person accepts; the card has no "Saved" any more. In `marginalia-connect`, `mcp` leaves those
+  tools out, and a new key doesn't ask for leave to add things unless `--scopes` names it.
 - Tawny's tools before sign-in have names every chat app takes (`reading_saved__items`): Claude refuses a whole connector
   for one name with a dot. The card asks for the device's tools under the same names, so it needs a device that offers them.
 - When Tawny's card can't open an article, it still offers the original page and the way back to the list.
@@ -39,10 +45,9 @@
   Both sides are held to the cases in `conformance/chat-sign-in.json`, Colophon's own file. See [the device contract](docs/device-contract.md).
 - `CHAT_ADD_PAGES` (optional): without a connected library, Tawny's card and `links_to_save` offer the app's own page
   with the chosen links in its address, so a person can save them on their own device. The relay stores nothing.
-- The token response repeats the scopes the device named after `library`, including ones the relay doesn't know
-  (such as `library.save`), and a chat app may ask for them again. The relay does nothing with them: it offers no tool
-  and allows no call because of a scope, and the device still checks every request. Beside `library.save` the token
-  response also carries the device's `save` list, the sections it lets the chat app save in, on the same terms.
+- The token response repeats the scopes the device named after `library`, including ones the relay doesn't know,
+  and a chat app may ask for them again. It offers no tool and allows no call because of a scope, and the device still
+  checks every request.
 - The relay starts again: it no longer exports a plain number, which the Workers runtime refuses.
 - Starting from a chat (`CHAT_START_APPS="tawny"`, off by default): Tawny's gateway answers the
   handshake, its tool list, its card and `links_to_save` before anyone signs in, and every library

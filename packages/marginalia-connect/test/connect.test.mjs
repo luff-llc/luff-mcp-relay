@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { SealedClient, pair, pairingCode, resolvePairingCode } from '../src/client.mjs';
+import { DEFAULT_SCOPES, DIRECT_TOOLS, SealedClient, WRITE_TOOLS, chatMessage, pair, pairingCode, resolvePairingCode } from '../src/client.mjs';
 import { respondOnce } from '../src/respond.mjs';
 import { b64url, openRequest, parseAddress, privateKeyFromRaw, rawPublicKey, safetyCode, sealRequest } from '../src/sealed.mjs';
 
@@ -61,6 +61,22 @@ test('writes to an offline device are queued with a command id; reads say it is 
   assert.equal(relay.seen[0].headers['x-marginalia-queue'], '1');
   await assert.rejects(client.tool('get_item', { id: 'x' }), error => error.code === 'device_offline');
   assert.equal(relay.seen.at(-1).headers['x-marginalia-queue'], undefined);
+});
+
+test('a chat app at the stdio server only suggests: direct tools are neither listed nor passed on, and a new key does not ask for them', async () => {
+  const seen = [];
+  const client = { mcp: async message => { seen.push(message.params?.name ?? message.method);
+    return { jsonrpc: '2.0', id: message.id, result: message.method === 'tools/list' ? { tools: [...WRITE_TOOLS, 'get_item', 'notebook_page_read'].map(name => ({ name })) } : {} }; } };
+  const listed = await chatMessage(client, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
+  assert.deepEqual(listed.result.tools.map(tool => tool.name), ['suggest_notes', 'get_item']);
+  for (const name of DIRECT_TOOLS) {
+    const refused = await chatMessage(client, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name, arguments: {} } });
+    assert.equal(refused.result.isError, true, name);
+    assert.match(refused.result.content[0].text, /only suggest/);
+  }
+  await chatMessage(client, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'suggest_notes', arguments: {} } });
+  assert.deepEqual(seen, ['tools/list', 'suggest_notes'], 'nothing else reached the device');
+  assert.deepEqual(DEFAULT_SCOPES, ['library.read', 'library.text', 'requests.answer', 'suggestions.write']);
 });
 
 test('suggest_notes is a sealed queued write with a per-call receipt id', async () => {

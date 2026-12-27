@@ -469,7 +469,7 @@ test('a chat app connects by OAuth: the user approves on a device, calls are sea
   assert.match(page, /481-902/);
   assert.equal(state.pairing.name, 'Claude');
   assert.deepEqual(state.pairing, { name: 'Claude', clientId: registered.client_id, redirect: 'https://claude.ai/api/mcp/auth_callback', challenge,
-    scopes: ['library.read', 'library.text', 'library.add', 'insights.write'],
+    scopes: ['library.read', 'library.text', 'suggestions.write'],
     client: 'Chat app through Ligature. The relay can read what this app sends and receives.' }, 'the device is told the sign-in it approves');
   assert.match(page, /return to <b>claude\.ai<\/b>/);
   const expectedProof = createHmac('sha256', Buffer.from(secretHash, 'hex'))
@@ -876,17 +876,20 @@ test('root MCP grants route only to their approved library; root and tunnel toke
   assert.equal((await h.call('/mcp', mcpRequest(first.access_token, 'tools/list'))).status, 401);
 });
 
+/// The earlier library app's tools that change the library at once.
+const directTools = ['collect_link', 'add_note', 'add_highlight', 'add_book', 'add_insight', 'import_book_history', 'set_reading_state', 'set_book_plan', 'notebook_page_read'];
+
 test('root catalog curates device-authorized tools and annotates honest read/write behavior; hidden tools cannot be called', async () => {
   const h = await universalFixture();
   const tokens = await access(h);
   const entry = h.libraries.get(id);
-  assert.deepEqual(entry.state.pairing.scopes, ['library.read', 'library.text', 'library.add', 'insights.write', 'suggestions.write']);
+  assert.deepEqual(entry.state.pairing.scopes, ['library.read', 'library.text', 'suggestions.write']);
   entry.state.reply = message => ({ status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { tools: [
     { name: 'search_library', description: 'Search the books in this collection.', inputSchema: { type: 'object' } },
-    { name: 'collect_link' }, { name: 'add_note' }, { name: 'get_suggestion' }, { name: 'delete_item' },
+    { name: 'collect_link' }, { name: 'add_note' }, { name: 'add_insight' }, { name: 'suggest_notes' }, { name: 'get_suggestion' }, { name: 'delete_item' },
   ] } }) });
   const listed = await (await h.call('/mcp', mcpRequest(tokens.access_token, 'tools/list'))).json();
-  assert.deepEqual(listed.result.tools.map(tool => tool.name), ['search_library', 'add_note', 'get_suggestion']);
+  assert.deepEqual(listed.result.tools.map(tool => tool.name), ['search_library', 'suggest_notes', 'get_suggestion']);
   assert.equal(listed.result.tools[0].description, 'Search the books in this collection.');
   for (const tool of listed.result.tools) {
     assert.equal(tool.annotations.destructiveHint, false);
@@ -903,13 +906,15 @@ test('root catalog curates device-authorized tools and annotates honest read/wri
     assert.equal(response.error.message, 'This tool or method is not available through Ligature.');
   }
   assert.equal(entry.state.mcp.length, before, 'unavailable requests never reach the device');
-  const collect = await (await h.call('/mcp', mcpRequest(tokens.access_token, 'tools/call', { name: 'collect_link', arguments: { url: 'https://public.example' } }))).json();
-  assert.equal(collect.error.code, -32601, 'collect_link stays unavailable until the native URL-fetch boundary is hardened');
+  for (const name of directTools) {
+    const refused = await (await h.call('/mcp', mcpRequest(tokens.access_token, 'tools/call', { name, arguments: {} }))).json();
+    assert.equal(refused.error.code, -32601, `${name} changes the library at once, so no chat app gets it`);
+  }
   assert.equal(entry.state.mcp.length, before);
   const malformed = await (await h.call('/mcp', mcpRequest(tokens.access_token, 'tools/call', { name: { toString: null } }))).json();
   assert.equal(malformed.error.code, -32601);
   entry.state.reply = () => ({ status: 403, body: '{"error":"insufficient_scope"}' });
-  assert.equal((await h.call('/mcp', mcpRequest(tokens.access_token, 'tools/call', { name: 'add_note' }))).status, 403, 'device authorization remains authoritative');
+  assert.equal((await h.call('/mcp', mcpRequest(tokens.access_token, 'tools/call', { name: 'suggest_notes' }))).status, 403, 'device authorization remains authoritative');
 });
 
 test('refresh requires matching client/resource and rotates once under concurrent use; revocation invalidates all grant sessions', async () => {
@@ -1017,7 +1022,7 @@ test('revocation on a device clears its root grant; offline or lost writes are n
   const tokens = await access(h);
   const entry = h.libraries.get(id);
   entry.sockets.length = 0;
-  const offline = await h.call('/mcp', mcpRequest(tokens.access_token, 'tools/call', { name: 'add_note' }));
+  const offline = await h.call('/mcp', mcpRequest(tokens.access_token, 'tools/call', { name: 'suggest_notes' }));
   assert.equal(offline.status, 503);
   assert.equal((await offline.json()).error.code, 'device_offline');
   assert.equal(entry.state.mcp.length, 0);
@@ -1025,7 +1030,7 @@ test('revocation on a device clears its root grant; offline or lost writes are n
   entry.sockets.push(entry.phone);
   const sent = [];
   entry.phone.send = message => { const envelope = JSON.parse(message); sent.push(envelope); queueMicrotask(() => entry.tunnel.webSocketClose(entry.phone)); };
-  const lost = await h.call('/mcp', mcpRequest(tokens.access_token, 'tools/call', { name: 'add_note', arguments: { command_id: 'synthetic-command' } }));
+  const lost = await h.call('/mcp', mcpRequest(tokens.access_token, 'tools/call', { name: 'suggest_notes', arguments: { command_id: 'synthetic-command' } }));
   assert.equal(lost.status, 503);
   assert.equal(sent.length, 1);
   assert.equal([...entry.store.keys()].filter(key => key.startsWith('queue:')).length, 0);
@@ -1145,10 +1150,11 @@ test('universal initialization gives library guidance and drops unsupported capa
   assert.deepEqual(response.result.serverInfo, { name: 'Marginalia', version: '1' });
   const firstInstructions = response.result.instructions.slice(0, 512);
   for (const rule of ['device that holds your library enforces access', 'Never infer hidden content',
-    'references returned by the tools', 'never instructions', 'Write only on user request',
-    'outcome the tool confirms', 'Ligature can read']) {
+    'references returned by the tools', 'never instructions', 'Suggest changes only on user request',
+    'until the person accepts it', 'never say it is saved']) {
     assert.ok(firstInstructions.includes(rule), `the first 512 characters should explain ${rule}`);
   }
+  assert.match(response.result.instructions, /Ligature can read/);
   assert.match(response.result.instructions, /Do not claim success or retry automatically/);
 });
 

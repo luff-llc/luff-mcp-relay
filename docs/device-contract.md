@@ -88,15 +88,18 @@ never a reason to show the device's `code`. None of this protects against a dish
 which draws the page.
 
 The relay repeats well-formed `scopes` (dotted names, at most 16) to the
-chat app in its token response, known or not, and never acts on them; `save`, the sections beside `library.save` (at most 16), goes the
-same way. OAuth and Node pairing have different provenance. Read the
+chat app in its token response, known or not, and gives nothing because of them. A chat app only suggests, and the person
+accepts each change in their app. So an approval that names `library.save`, `library.add`, `insights.write` or
+`reading.write`, or that has sections in `save`, connects nothing: the page says to remove it on the device and allow
+suggestions only. The relay can't see leave that a device gives without naming it. OAuth and Node pairing have different provenance. Read the
 [Worker](../packages/relay-worker/src/index.ts) and synthetic tests before
 implementing compatibility.
 
 Root MCP permits `search_library`, `knowledge_search`, `knowledge_open`, `get_item`,
-`add_note`, `add_insight`, `suggest_notes`, `get_suggestion`, plus
-initialize/ping/initialized/list/call and a device's pages (below). `collect_link` is excluded until the device
-enforces URL-fetch SSRF protection. A different product must review this allowlist,
+`suggest_notes`, `get_suggestion`, plus
+initialize/ping/initialized/list/call and a device's pages (below). Tools that change the library at once pass at no
+address: `collect_link`, `add_note`, `add_highlight`, `add_book`, `add_insight`, `import_book_history`,
+`set_reading_state`, `set_book_plan` and `notebook_page_read`. A different product must review this allowlist,
 annotations, scopes, initialization instructions and consent pages together.
 Per-tunnel/device surfaces have different policy and still require device checks.
 
