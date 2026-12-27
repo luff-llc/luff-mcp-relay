@@ -876,6 +876,36 @@ test('root MCP grants route only to their approved library; root and tunnel toke
   assert.equal((await h.call('/mcp', mcpRequest(first.access_token, 'tools/list'))).status, 401);
 });
 
+test('a connection saved before approvals were checked is forgotten, at every use of it', async () => {
+  const saved = async () => {
+    const h = await universalFixture();
+    const tokens = await access(h);
+    const [key, grant] = [...h.store].find(([key]) => key.startsWith('grant:'));
+    assert.equal(grant.suggests, true);
+    return { h, tokens, key, grant, reached: () => h.libraries.get(id).state.mcp.length };
+  };
+  for (const older of [{}, { scopes: ['library.read', 'library.save'] }, { scopes: ['library.read'] }]) {
+    const { h, tokens, key, grant, reached } = await saved();
+    delete grant.suggests; delete grant.scopes;
+    Object.assign(grant, older);
+    const refused = await h.call('/mcp', mcpRequest(tokens.access_token, 'tools/call', { name: 'reading.books__setPlan', arguments: {} }));
+    assert.equal(refused.status, 401, JSON.stringify(older));
+    assert.equal(reached(), 0, 'nothing reached the device');
+    assert.equal(h.store.has(key), false, 'and its key is gone here');
+  }
+  const { h, tokens, key, grant } = await saved();
+  delete grant.suggests;
+  const form = new URLSearchParams({ grant_type: 'refresh_token', refresh_token: tokens.refresh_token, client_id: grant.clientId, resource: grant.resource });
+  const refreshed = await h.call('/oauth/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: form.toString() });
+  assert.deepEqual([refreshed.status, (await refreshed.json()).error], [400, 'invalid_grant']);
+  assert.equal(h.store.has(key), false);
+
+  const late = await universalFixture();
+  const code = await approvedCode(late);
+  delete [...late.store].find(([key]) => key.startsWith('code:'))[1].suggests;
+  assert.equal((await late.call('/oauth/token', exchangeForm(late, code))).status, 400, 'nor does a code from before become a connection');
+});
+
 /// The earlier library app's tools that change the library at once.
 const directTools = ['collect_link', 'add_note', 'add_highlight', 'add_book', 'add_insight', 'import_book_history', 'set_reading_state', 'set_book_plan', 'notebook_page_read'];
 

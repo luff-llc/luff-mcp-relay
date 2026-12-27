@@ -4,10 +4,13 @@
 
 - A chat app only suggests, and the person accepts each change in their app. An approval that lets a chat app change the library
   directly (`library.save` and the like, or sections in `save`) connects nothing, and the token response no longer carries
-  `save`. The tools of an earlier library app that change the library at once (`add_note`, `add_insight` and seven more) pass at
-  no address, and a sign-in no longer asks for `library.add` or `insights.write`. The instructions, tool titles and Tawny's
+  `save`. The tools of an earlier library app that change the library at once (`add_note`, `add_insight` and seven more) pass for
+  a signed-in chat app at no address, and a sign-in no longer asks for `library.add` or `insights.write`. The instructions, tool titles and Tawny's
   card say that nothing changes until the person accepts; the card has no "Saved" any more. In `marginalia-connect`, `mcp` leaves those
-  tools out, and a new key doesn't ask for leave to add things unless `--scopes` names it.
+  tools out and takes one message at a time, and a new key doesn't ask for leave to add things unless `--scopes` names it.
+- Connections made before approvals were checked are forgotten at their next use, so **every chat app has to be connected once
+  more after this update**. An older relay didn't keep what the device had allowed.
+- The device gets a chat app's message as the relay read it, so a name given twice in it can't mean two things.
 - Tawny's tools before sign-in have names every chat app takes (`reading_saved__items`): Claude refuses a whole connector
   for one name with a dot. The card asks for the device's tools under the same names, so it needs a device that offers them.
 - When Tawny's card can't open an article, it still offers the original page and the way back to the list.

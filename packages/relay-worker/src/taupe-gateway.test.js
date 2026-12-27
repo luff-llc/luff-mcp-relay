@@ -86,7 +86,7 @@ function harness({ paywall = false, app = 'taupe' } = {}) {
         : { state: state.revoked ? 'denied' : 'pending' }) };
     } else if (path === '/mcp') {
       const message = JSON.parse(body);
-      state.mcp.push({ headers, message });
+      state.mcp.push({ headers, message, body });
       if (state.page && message.method.startsWith('resources/')) reply = { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: message.id, ...state.page(message) }) };
       else if (state.hello && message.method === 'initialize') reply = { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: message.id, result: state.hello }) };
       else if (state.revoked) reply = { status: 401, body: JSON.stringify({ error: { code: 'unauthorized' } }) };
@@ -311,7 +311,7 @@ test('Taupe paywall returns 402 on authorization and MCP without an entitlement'
   const digest = async value => createHash('sha256').update(value).digest('base64url');
   const grant = 'synthetic-grant';
   const accessToken = 'mca_synthetic_without_entitlement';
-  h.store.set(`grant:${grant}`, { token: 'mrg_taupe_device_key', clientId: client.client_id, name: 'Synthetic Chat', created: Date.now(),
+  h.store.set(`grant:${grant}`, { token: 'mrg_taupe_device_key', suggests: true, clientId: client.client_id, name: 'Synthetic Chat', created: Date.now(),
     resource: taupeResource, tunnel: tunnelId });
   h.store.set(`access:${await digest(accessToken)}`, { grant, expires: Date.now() + 60_000 });
   const response = await h.call('/taupe/mcp', h.mcp(accessToken, 'tools/list'));
@@ -873,7 +873,7 @@ test('at a library’s own address, one paid kind opens only its own tools and a
     const library = h.libraries.get(tunnelId);
     const resource = origin + address;
     library.store.set(`access:${createHash('sha256').update(token).digest('base64url')}`, { grant: 'g1', expires: Date.now() + 60_000 });
-    library.store.set('grant:g1', { token: 'mrg_taupe_device_key', name: 'Synthetic Chat', clientId: 'mcc_1', created: Date.now(), resource });
+    library.store.set('grant:g1', { token: 'mrg_taupe_device_key', suggests: true, name: 'Synthetic Chat', clientId: 'mcc_1', created: Date.now(), resource });
     h.state.tools = ['library__status', 'reading.books__list', 'reading.saved__list', 'kitchen__add', 'add_to_list', 'library.purchases__list', 'add_note', 'set_reading_state'].map(name => ({ name }));
     h.state.tool = () => ({ result: { content: [] } });
     const ask = async (method, params) => (await h.call(address, h.mcp(token, method, params))).json();
@@ -886,6 +886,9 @@ test('at a library’s own address, one paid kind opens only its own tools and a
     assert.match((await ask('tools/call', { name })).error.message, /not available/, name);
   }
   assert.ok(!h.state.mcp.some(call => call.message.method === 'tools/call'), 'none of them reached the device');
+  const twice = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"add_note","name":"reading.books__list"}}';
+  assert.equal((await h.call(address, { ...h.mcp(token, 'ping'), body: twice })).status, 200);
+  assert.doesNotMatch(h.state.mcp.at(-1).body, /add_note/, 'the device sees only the name that was judged');
 
   library.tunnel.env.RELAY_FREE = undefined;
   cover(h, ['books']);
@@ -924,7 +927,7 @@ test('an app’s own tool is charged by the library section the device’s list 
     const library = h.libraries.get(tunnelId), token = 'mca_synthetic_section';
     const store = address === '/mcp' ? h.marginaliaStore : library.store;
     store.set(`access:${createHash('sha256').update(token).digest('base64url')}`, { grant: 'g1', expires: Date.now() + 60_000 });
-    store.set('grant:g1', { token: 'mrg_taupe_device_key', name: 'Synthetic Chat', clientId: 'mcc_1', created: Date.now(), resource: origin + address, ...(address === '/mcp' ? { tunnel: tunnelId } : {}) });
+    store.set('grant:g1', { token: 'mrg_taupe_device_key', suggests: true, name: 'Synthetic Chat', clientId: 'mcc_1', created: Date.now(), resource: origin + address, ...(address === '/mcp' ? { tunnel: tunnelId } : {}) });
     const ask = async (method, params) => (await h.call(address, h.mcp(token, method, params))).json();
     const names = async () => (await ask('tools/list')).result.tools.map(tool => tool.name);
     const opens = async name => Boolean((await ask('tools/call', { name })).result);

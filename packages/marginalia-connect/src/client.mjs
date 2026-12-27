@@ -90,6 +90,9 @@ export class SealedClient {
 
 /// One MCP message of a chat app: as `client.mcp`, without the tools that change the library at once.
 export async function chatMessage(client, message) {
+  if (!message || typeof message !== 'object' || Array.isArray(message)) {
+    return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Send one JSON-RPC message.' } };
+  }
   if (message.method === 'tools/call' && DIRECT_TOOLS.has(message.params?.name)) {
     return { jsonrpc: '2.0', id: message.id ?? null, result: { isError: true, content: [{ type: 'text',
       text: 'Nothing was changed. A chat app can only suggest changes, and the person accepts each one in their app.' }] } };

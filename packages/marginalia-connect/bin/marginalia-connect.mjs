@@ -98,7 +98,7 @@ async function main() {
         }
         try {
           const reply = await chatMessage(client, message);
-          if (reply && message.id !== undefined) process.stdout.write(JSON.stringify(reply) + '\n');
+          if (reply && (message?.id !== undefined || reply.error?.code === -32600)) process.stdout.write(JSON.stringify(reply) + '\n');
         } catch (error) {
           if (message.id === undefined) continue;
           const text = error.code === 'device_offline'

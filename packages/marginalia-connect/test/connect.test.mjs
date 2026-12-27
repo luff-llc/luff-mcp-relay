@@ -75,6 +75,9 @@ test('a chat app at the stdio server only suggests: direct tools are neither lis
     assert.match(refused.result.content[0].text, /only suggest/);
   }
   await chatMessage(client, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'suggest_notes', arguments: {} } });
+  for (const several of [[{ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'add_note', arguments: {} } }], null, 'add_note']) {
+    assert.equal((await chatMessage(client, several)).error.code, -32600, 'only one message at a time');
+  }
   assert.deepEqual(seen, ['tools/list', 'suggest_notes'], 'nothing else reached the device');
   assert.deepEqual(DEFAULT_SCOPES, ['library.read', 'library.text', 'requests.answer', 'suggestions.write']);
 });

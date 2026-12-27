@@ -79,8 +79,9 @@ interface Authorization {
   /// What the device was told and the nonce it answered; absent for a device that made the code by itself.
   signIn?: { name: string; asked: string[]; nonce: string };
 }
-interface AuthorizationCode { token: string; scopes?: string[]; name: string; clientId: string; redirectUri: string; challenge: string; expires: number; resource?: string; tunnel?: string }
-interface Grant { token: string; scopes?: string[]; clientId: string; name: string; created: number; resource?: string; tunnel?: string }
+/// `suggests` on both: the approval was checked by `changesDirectly`. One saved before that check says nothing about its leave.
+interface AuthorizationCode { token: string; suggests?: true; scopes?: string[]; name: string; clientId: string; redirectUri: string; challenge: string; expires: number; resource?: string; tunnel?: string }
+interface Grant { token: string; suggests?: true; scopes?: string[]; clientId: string; name: string; created: number; resource?: string; tunnel?: string }
 interface Session { grant: string; expires: number }
 /// A scope the device names (`library.read`), as opposed to the relay's own `library`.
 const DEVICE_SCOPE = /^[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)+$/;
@@ -1561,7 +1562,7 @@ poll();
         const current = await storage.get<Authorization>(key);
         if (!current || current.expires < Date.now()) return false;
         await storage.put<AuthorizationCode>(`code:${await s256(code)}`, {
-          token: state.token!, scopes, name: client?.name ?? 'Chat app', clientId: current.clientId, redirectUri: current.redirectUri,
+          token: state.token!, suggests: true, scopes, name: client?.name ?? 'Chat app', clientId: current.clientId, redirectUri: current.redirectUri,
           challenge: current.challenge, expires: Date.now() + 5 * 60_000, resource: current.resource, tunnel: current.tunnel,
         });
         await storage.delete(key);
@@ -1669,9 +1670,10 @@ poll();
         await storage.delete(key);
         return value;
       });
+      if (code && !code.suggests) return invalid('Connect the app again.');
       if (!code) return invalid('The code expired or the client, redirect, resource or verifier does not match.');
       const grant = randomToken('');
-      await this.ctx.storage.put<Grant>(`grant:${grant}`, { token: code.token, scopes: code.scopes, clientId: code.clientId, name: code.name, created: Date.now(), resource, tunnel: code.tunnel ?? tunnel });
+      await this.ctx.storage.put<Grant>(`grant:${grant}`, { token: code.token, suggests: true, scopes: code.scopes, clientId: code.clientId, name: code.name, created: Date.now(), resource, tunnel: code.tunnel ?? tunnel });
       return this.issue(grant, code);
     }
     if (form.get('grant_type') === 'refresh_token') {
@@ -1682,6 +1684,7 @@ poll();
         if (!value || value.expires <= Date.now() || !grant || grant.clientId !== clientId || (grant.resource ?? resource) !== resource
           || (this.universal && !grant.tunnel)) return undefined;
         await storage.delete(key);
+        if (!grant.suggests) { await storage.delete(`grant:${value.grant}`); return undefined; }
         return value;
       });
       if (!session) {
@@ -1717,6 +1720,11 @@ poll();
     const grant = session && session.expires > Date.now() ? await this.ctx.storage.get<Grant>(`grant:${session.grant}`) : undefined;
     if (!session || !grant || (grant.resource ?? this.resource(tunnel)) !== this.resource(tunnel)
       || (this.universal && !grant.tunnel) || (!this.universal && grant.tunnel && grant.tunnel !== tunnel)) return this.unauthorized(tunnel, 'The connection ended or its access was removed.');
+    // Saved before approvals were checked: its key may still change the library, so it is forgotten.
+    if (!grant.suggests) {
+      await this.ctx.storage.delete(`grant:${session.grant}`);
+      return this.unauthorized(tunnel, 'Chat apps can only suggest changes now. Connect this app again.');
+    }
     return { session, grant };
   }
 
@@ -1725,8 +1733,10 @@ poll();
     if (identity instanceof Response) return identity;
     const { session, grant } = identity;
     if (this.universal && this.limited(`grant:${session.grant}`, TUNNEL_PER_MINUTE)) return error(429, 'rate_limited', 'Too many requests; wait a minute.');
-    const body = await request.text();
+    let body = await request.text();
     if (body.length > MAX_BODY) return error(413, 'payload_too_large', 'Request too large.');
+    // The device gets the message as it was read here, so a name given twice can't be judged as one tool and run as another.
+    try { body = JSON.stringify(JSON.parse(body)); } catch { /* Refused below. */ }
     // An app that starts in chats says what is wrong in the conversation, where the person is, and
     // keeps its handshake and tool list while the device is away.
     const { app, start } = this;
